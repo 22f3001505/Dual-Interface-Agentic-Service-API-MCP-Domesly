@@ -13,7 +13,7 @@ python3 scripts/demo.py --restart
 
 The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM in Asia/Kolkata, adds Priya, moves the meeting to 11 AM and restarts **only the agent**. It then retrieves the attendees, asks for confirmation, cancels the meeting and checks its status through REST. The script prints the recorded steps. A successful run ends with `REST verified cancelled at version 4` followed by the trace. Omit `--restart` to keep the agent running throughout.
 
-The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
+The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
 ## Connect
 
@@ -69,7 +69,7 @@ uv run --frozen pip-audit --local --progress-spinner off
 scripts/check.sh
 ```
 
-`scripts/check.sh` runs the full test suite with a fresh Compose project on loopback ports 18000–18002, exercises agent, MCP and database restarts, combines coverage from the host and all three application processes, then removes only that test project's containers and volumes. Set `DOMESLY_LOAD_SECONDS=180` to include the paced load run. Override `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT` if necessary. For targeted integration tests against an already running **demo** stack, use `uv run --frozen pytest -q tests/test_mcp.py`. Integration tests create real synthetic records.
+`scripts/check.sh` runs the full test suite with a fresh Compose project on loopback ports 18000–18002, exercises agent, MCP and database restarts and verifies that reads survive an audit-writer outage, combines coverage from the host and all three application processes, then removes only that test project's containers and volumes. Set `DOMESLY_LOAD_SECONDS=180` to add contested bookings and concurrent agent workflows. Override `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT` if necessary. For targeted integration tests against an already running **demo** stack, use `uv run --frozen pytest -q tests/test_mcp.py`. Integration tests create real synthetic records.
 
 To stop the regular stack, run `docker compose down`. Named volumes retain credentials, appointments and conversations. Never discard individual password volumes while keeping the database. For startup problems inspect `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. Port overrides in `.env` change Compose bindings. Export matching port values in your shell before running the host demo.
 
@@ -84,5 +84,5 @@ This is a local assessment deployment for a closed four-person directory. Option
 - [Security controls and residual risks](docs/SECURITY.md)
 - [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
 - [Test report](docs/TEST_REPORT.md)
-- [Domesly 1.1 assessment changes](docs/RELEASE_1_1.md)
+- [Domesly 1.2 release changes](docs/RELEASE_1_2.md)
 - [Status and submission checklist](PROJECT_STATUS.md)

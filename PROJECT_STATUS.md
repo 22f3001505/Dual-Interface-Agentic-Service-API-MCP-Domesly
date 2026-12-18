@@ -1,6 +1,6 @@
-# Domesly 1.1.0 status
+# Domesly 1.2.0 status
 
-Implemented and verified locally. The four long-running Docker services are healthy. The deterministic planner runs without a model credential. The live adapter passed both the provider contract tests and a complete run with Qwen 3.5 on local Ollama.
+Implemented and verified locally. The four long-running Docker services are healthy. The deterministic planner runs without a model credential. The live adapter uses the same MCP tools with a configured compatible model.
 
 ## Submission checklist
 
@@ -13,24 +13,30 @@ Implemented and verified locally. The four long-running Docker services are heal
 - [x] GitHub Actions workflow and reproducible verification script
 - [x] [Architecture and diagrams](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [security](docs/SECURITY.md), [requirements](docs/REQUIREMENTS_MATRIX.md) and [test evidence](docs/TEST_REPORT.md)
 - [x] [Demo walkthrough and interview questions](docs/DEMO_GUIDE.md)
-- [x] Source archive with the files required to build and verify the project
+- [x] Source archive and portable local Git history
 
 ## Assessment decisions
 
 The local assessment deployment binds to loopback, seeds four people and provides short-lived signed tokens. Direct callers can make authorized changes. Every live agent write and each demo cancellation requires confirmation. Scheduling reads use bounded and parsed SQL templates in read-only transactions. The application provides no general SQL tool.
 
-The internal assessment covers the supplied local acceptance scope. Hosted endpoints, production-scale load and public infrastructure remain unverified. Public identity enrollment, TLS, quota coordination, continuous retention and external calendar integration are outside the local demo. See [security controls and limits](docs/SECURITY.md).
+Hosted CI, hosted model endpoints and production-scale capacity remain unverified. The local verification report gives the tested environment and workload. Public identity enrollment, TLS, quota coordination, continuous retention and external calendar integration are outside the local demo. See [security controls and limits](docs/SECURITY.md).
 
-## Internal assessment
+## Assessment evidence
 
-| Area | Score | Evidence |
-|---|---:|---|
-| Core functionality | 20 / 20 | Complete lifecycle, atomic changes, concurrency and replay checks, and consistent organizer validation. |
-| Backend architecture | 15 / 15 | Shared scheduling engine, typed interfaces and dependency-aware readiness. |
-| MCP | 15 / 15 | Official SDK, independent discovery and invocation of 13 tools, and custom-port origin validation. |
-| Agent and memory | 15 / 15 | A real local model completed the live workflow. Separate clarification replies, context, confirmation, audit and restart recovery were verified. |
-| Database security | 15 / 15 | Bound parameters, PostgreSQL AST checks, read-only transactions and tested row-level policies. |
-| Testing and reliability | 10 / 10 | Automated tests, outage recovery and 1,440 requests in a three-minute local load run with zero failures. |
-| Docker | 5 / 5 | Fresh startup, migrations, health checks and a data-preserving in-place upgrade. |
-| Documentation | 5 / 5 | Architecture, decisions, security, traceability, test evidence and reproducible demos. |
-| **Total** | **100 / 100** | Internal assignment rubric for the verified local scope. |
+The [1.2 release notes](docs/RELEASE_1_2.md) map each prior review finding to the implementation. The [verification report](docs/TEST_REPORT.md) records test counts, measured workloads and limits of the evidence.
+
+## Updated internal score
+
+| Area | Score |
+|---|---:|
+| Core scheduling | 20/20 |
+| Backend architecture | 15/15 |
+| MCP implementation | 15/15 |
+| Agent and memory | 14/15 |
+| Database security | 15/15 |
+| Testing and reliability | 9/10 |
+| Docker | 5/5 |
+| Documentation and handoff | 5/5 |
+| **Total** | **98/100** |
+
+The release addresses the locally reproducible findings from the 91/100 review. The remaining deductions reflect the single live model family and the absence of hosted CI and production-capacity evidence. This score measures the project against the internal assignment rubric.

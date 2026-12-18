@@ -1,22 +1,18 @@
-# Domesly 1.1 verification
+# Domesly 1.2 verification
 
-The local environment used ARM64 macOS, Docker Engine 29.1.3, Docker Compose 5.0.0 and PostgreSQL 17.12. MCP client and server used the Python SDK 1.30.0 and negotiated protocol `2025-11-25`.
+The test environment used ARM64 macOS, Docker Engine 29.1.3, Docker Compose 5.0.0, PostgreSQL 17.12 and MCP Python SDK 1.30.0. Client and server negotiated MCP protocol `2025-11-25`.
 
 | Check | Observed result |
 |---|---|
-| Automated suite | **177 passed**, including 34 integration tests and 143 isolated tests. Zero failures or skips. |
-| Application statement coverage | **96.00%** across the test process and application containers. The suite exercised 1,558 of 1,623 application statements. |
-| Clean startup | Bootstrap and Alembic completed. REST, MCP, the agent and PostgreSQL all reported healthy. |
-| Upgrade from 1.0 | Existing volumes advanced from Alembic 0001 to 0002. Counts stayed at 20 appointments, 9 conversations and 202 audit events across the migration. |
-| MCP | An independent client discovered and used all 13 tools. Tests covered payload parity, replay, non-default loopback port origins and access control. |
-| Database isolation | Direct role tests confirmed that an outsider could neither see protected rows nor cancel another organizer’s meeting. Actor visibility cleared at transaction boundaries. |
-| Agent restart | The offline flow recalled the same attendees after restart. REST verified its confirmed cancellation at version 4. |
-| Dependency restart | The agent became unready during an MCP outage and recovered. REST did the same during a PostgreSQL outage. Liveness stayed up and committed audit records persisted. |
-| Real model | Qwen 3.5 4B on Ollama 0.40.22 drove discovery, user lookup and availability, proposed a booking and supplied the authenticated follow-up. The smoke script confirmed the proposal and verified the stored title, times and roster through REST. |
-| Sustained scheduling | 360 workflows and 1,440 REST requests in 180 seconds with zero failures. Each workflow booked, replayed the write and read it back concurrently, then cancelled. The local run observed 2,435 ms p95 end-to-end workflow latency. |
-| Static verification | Ruff lint and formatting, mypy and uv lock consistency passed. The Python package audit found no known vulnerabilities at the time of the check. |
-
-The automated provider contract test uses simulated model responses. The separate Ollama check used the actual local model through the same live adapter. The sustained scheduling run was paced at four workflows every two seconds with up to eight simultaneous requests. Its latency describes this laptop and run. Hosted model endpoints, GitHub-hosted CI execution, production-scale throughput and disaster recovery remain unverified.
+| Fresh Compose suite | **190 passed**, including 155 isolated tests and 35 integration tests. |
+| Coverage | **95.90%** combined statement coverage. The suite exercised 1,636 of 1,706 application statements. |
+| Restart and writer outage | The agent recovered its conversation after restart. MCP and PostgreSQL readiness returned 503 during their respective outages and 200 after recovery. During an isolated writer outage, a calendar read returned 200 and a write returned 503 and left no booking. |
+| MCP connection reuse | A live-adapter integration test measured one initialization for discovery and both read tools in a booking turn. A separate case dropped the response after a real MCP booking committed, verified a new connection reconciled the result and asserted that the booking tool ran once. |
+| Agent language and identifier handling | Regression tests cover call and meeting phrasings, custom titles, AM/PM clarification and uppercase UUIDs. |
+| Live model | Two real Qwen 3.5 4B workflows completed through Ollama 0.40.22. Both proposed and confirmed bookings and checked attendance. The second also confirmed cancellation through the agent. REST verified stored titles, time windows, rosters and changes. |
+| Model readiness | The test covers demo, a listed model, missing credentials, an invalid token, a disconnected provider and a missing model. The disposable Ollama-backed agent reached readiness and completed both smoke scenarios. |
+| Sustained contention | **1,980 public requests in 180.0 seconds**. Every one of 360 contested slots produced one booking and one conflict, followed by replay, readback and cancellation. All 90 demo-agent calendar workflows returned the expected result. No unexpected failures. Local p95 full-workflow latency was 325 ms for REST and 381 ms for the agent. |
+| Static and dependency checks | Ruff lint and formatting, mypy and uv lock passed. The Python package audit reported no known vulnerabilities at the time of the run. |
 
 ## Reproduce
 
@@ -29,4 +25,6 @@ uv run --frozen pip-audit --local --progress-spinner off
 DOMESLY_LOAD_SECONDS=180 scripts/check.sh
 ```
 
-The verification command uses disposable volumes, runs the automatic suite and exercises the restart paths. It retains the combined statement coverage data for `uv run --frozen coverage report`. The [agent guide](AGENT.md#verify-with-ollama) describes the real-model setup and smoke command.
+The check uses disposable volumes. It retains combined statement coverage in `.coverage`. The [agent guide](AGENT.md#verify-with-ollama) explains how to run `python -m scripts.live_smoke --extended` with a configured local model.
+
+An earlier mixed run hit the harness’s 12-second agent HTTP client timeout while builds were active. The isolated repeat allowed the documented server turn budget. Its agent server logs recorded a maximum of 1,331 ms across all 90 turns. Hosted CI, hosted-model behavior and production capacity remain unverified. The workload measures local correctness and latency under contention.

@@ -33,3 +33,11 @@ A short Postgres lease prevents overlapping turns. Structured state stores verif
 ## 6 · Keep assessment identities local
 
 A short-lived Ed25519 token ties each request to a registered synthetic user. Only the operator job receives the signing key. This lets the reviewer demonstrate ownership checks without registering a third-party account. The operator can mint any demo identity. A public service would use a trusted identity provider, scoped authorization, audited provisioning, rotation, TLS and a deployment-specific MCP authorization flow.
+
+## 7 · Keep reads available during an audit-writer failure
+
+The reader completes its own scoped PostgreSQL transaction. Successful reads try to persist an audit record in a separate transaction with a 500 ms budget. On error or timeout the service returns the verified read result and emits an `audit_unavailable` event with the request ID. This accepts gaps in the durable read audit during an incident. Scheduling writes still commit with their audit records in the same transaction.
+
+## 8 · Reuse MCP transport within each turn
+
+Discovery and tool calls use one SDK session and one HTTP pool per actor and turn. A failed or timed-out transport is closed. Safe retries and post-write reconciliation open a new connection using the same actor, correlation ID and operation key. No session or token is shared across turns.
