@@ -1,0 +1,88 @@
+# Domesly
+
+Domesly schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 13 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
+
+**Try the complete workflow.** You need Docker with Compose v2.20.2 or newer, a running Docker engine and Python 3.10+ for the optional host demo. Run these commands from the folder containing `compose.yaml`. The first build downloads pinned images and packages.
+
+```sh
+cp .env.example .env
+docker compose up --build -d --wait
+docker compose ps
+python3 scripts/demo.py --restart
+```
+
+The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM in Asia/Kolkata, adds Priya, moves the meeting to 11 AM and restarts **only the agent**. It then retrieves the attendees, asks for confirmation, cancels the meeting and checks its status through REST. The script prints the recorded steps. A successful run ends with `REST verified cancelled at version 4` followed by the trace. Omit `--restart` to keep the agent running throughout.
+
+The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
+
+## Connect
+
+| Process | Local address | Purpose |
+|---|---|---|
+| REST | [Swagger UI](http://127.0.0.1:8000/docs) · [OpenAPI](http://127.0.0.1:8000/openapi.json) | Calendar, availability, members, history and operation lookup |
+| MCP | `http://127.0.0.1:8001/mcp` | Streamable HTTP for authenticated MCP clients |
+| Agent | [Swagger UI](http://127.0.0.1:8002/docs) · [OpenAPI](http://127.0.0.1:8002/openapi.json) | Conversations, messages and recorded steps |
+| PostgreSQL | Private Compose network | Scheduling, idempotency, history and conversation memory |
+
+Each service provides `/health/live` and `/health/ready`. The one-shot `bootstrap` and `migrate` containers should exit with code 0. The other four services should be healthy.
+
+### Start a conversation
+
+The local operator can issue a one-hour bearer token for Alice, Rahul, Priya or Sam. Use the same token with all three interfaces. Keep it private. The signing key and database passwords are generated on first boot. They stay in Docker volumes.
+
+```sh
+TOKEN=$(docker compose run --rm -T --no-deps bootstrap token Alice)
+BASE=http://127.0.0.1:8002/api/v1/conversations
+CID=$(curl -fsS "$BASE" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"timezone":"Asia/Kolkata"}' \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+
+curl -fsS "$BASE/$CID/messages" -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
+  -H 'Content-Type: application/json' -d '{"message":"Is Rahul free tomorrow at 3 PM?"}'
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/$CID/runs"
+unset TOKEN
+```
+
+| Relative to `/api/v1/conversations` | Contract |
+|---|---|
+| `POST` | Optional `timezone`. Returns `id`, `timezone` and `expires_at`. |
+| `POST /{id}/messages` | Send `{"message":"…"}` and a UUID `Idempotency-Key`. Returns `turn_id`, `reply` and `status`. |
+| `GET /{id}/messages` | History for the caller. `limit` and `offset` count whole turns. |
+| `GET /{id}/runs` | Sanitized chronological events within a page. `limit` and `offset` count steps. |
+
+Use a fresh key for each new message or scheduling mutation. Retry a particular request with its original key and body. A `completed` turn can contain a clarification or rejection. For `unknown` outcomes, check the operation ID in the reply before requesting another change.
+
+See [REST and MCP examples](docs/INTERFACES.md) for a booking made over REST and changed by an independent MCP client. The [demo guide](docs/DEMO_GUIDE.md) includes a short interview walkthrough.
+
+## Develop and verify
+
+The application uses Python 3.13. For local development install [uv](https://docs.astral.sh/uv/) and run the following from the project root.
+
+```sh
+uv sync --locked
+uv run --frozen pytest -q -m 'not integration'
+uv run --frozen ruff check .
+uv run --frozen ruff format --check .
+uv run --frozen mypy app scripts
+uv run --frozen pip-audit --local --progress-spinner off
+scripts/check.sh
+```
+
+`scripts/check.sh` runs the full test suite with a fresh Compose project on loopback ports 18000–18002, exercises agent, MCP and database restarts, combines coverage from the host and all three application processes, then removes only that test project's containers and volumes. Set `DOMESLY_LOAD_SECONDS=180` to include the paced load run. Override `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT` if necessary. For targeted integration tests against an already running **demo** stack, use `uv run --frozen pytest -q tests/test_mcp.py`. Integration tests create real synthetic records.
+
+To stop the regular stack, run `docker compose down`. Named volumes retain credentials, appointments and conversations. Never discard individual password volumes while keeping the database. For startup problems inspect `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. Port overrides in `.env` change Compose bindings. Export matching port values in your shell before running the host demo.
+
+## Scope
+
+This is a local assessment deployment for a closed four-person directory. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Peak duration is eight hours, minimum five minutes. Cancellation is terminal. Domesly has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
+
+## Engineering notes
+
+- [Architecture, schema and sequence diagrams](docs/ARCHITECTURE.md)
+- [Design decisions and trade-offs](docs/DECISIONS.md)
+- [Security controls and residual risks](docs/SECURITY.md)
+- [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
+- [Test report](docs/TEST_REPORT.md)
+- [Domesly 1.1 assessment changes](docs/RELEASE_1_1.md)
+- [Status and submission checklist](PROJECT_STATUS.md)

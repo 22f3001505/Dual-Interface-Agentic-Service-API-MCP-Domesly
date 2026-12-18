@@ -1,0 +1,14 @@
+.env
+.venv/
+.bootstrap*/
+.contract
+.coverage*
+*.py[cod]
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+*.log
+*.zip
+htmlcov/

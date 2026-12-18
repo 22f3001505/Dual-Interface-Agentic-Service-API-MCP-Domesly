@@ -1,0 +1,65 @@
+[project]
+name = "domesly"
+version = "1.1.0"
+description = "Transactional scheduling via REST, MCP and a conversational agent"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "alembic>=1.16,<2",
+    "fastapi>=0.120,<1",
+    "httpx>=0.28,<1",
+    "jsonschema>=4.24,<5",
+    "mcp>=1.25,<2",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic>=2.12,<3",
+    "pyjwt[crypto]>=2.10,<3",
+    "sqlalchemy[asyncio]>=2.0.42,<2.1",
+    "pglast>=7,<9",
+    "tzdata",
+    "uvicorn>=0.38,<1",
+]
+
+[dependency-groups]
+measurement = ["coverage>=7.10"]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=1",
+    "pytest-cov>=6",
+    "ruff>=0.14",
+    "mypy>=1.18",
+    "types-jsonschema",
+    "pip-audit",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+ignore = ["B008"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration: requires a running Domesly Compose stack"]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.13"
+check_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = "pglast.*"
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["app"]
+relative_files = true
+concurrency = ["greenlet", "thread"]
+parallel = true
+sigterm = true
+
+[tool.coverage.report]
+show_missing = true

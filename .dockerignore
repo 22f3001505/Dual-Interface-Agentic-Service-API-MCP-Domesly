@@ -1,0 +1,11 @@
+*
+!app/
+!app/**/*.py
+!scripts/
+!scripts/*.py
+!migrations/
+!migrations/**/*.py
+!alembic.ini
+!uv.lock
+!pyproject.toml
+!migrations/versions/*.sql

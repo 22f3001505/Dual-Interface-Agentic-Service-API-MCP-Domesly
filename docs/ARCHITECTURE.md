@@ -1,0 +1,173 @@
+# Domesly architecture
+
+## Process boundaries
+
+One locked Python application image serves three processes. The REST and MCP adapters each call [`scheduling.execute`](../app/scheduling.py) inside their own process. The conversational service has its own [memory repository](../app/agent/memory.py). Its only path to appointment data is the MCP client.
+
+```mermaid
+flowchart TB
+  C[HTTP caller] -->|Bearer · JSON| REST[FastAPI · 8000]
+  D[Independent MCP client] -->|Streamable HTTP| MCP[MCP SDK · 8001]
+  U[Natural language caller] -->|Bearer · messages| A[Agent API · 8002]
+  A -->|list_tools and call_tool| MCP
+  A <-->|live mode only| L[Chat Completions provider]
+  A -->|agent role| M[(Conversation memory)]
+  REST --> S[Shared scheduling service]
+  MCP --> S
+  S --> R[Core SELECTs · PostgreSQL AST guard]
+  S --> W[Authorized mutations and audit inserts]
+  R -->|reader| P[(Schedules and audit)]
+  W -->|writer| P
+  subgraph PG[PostgreSQL 17 · private storage network]
+    M
+    P
+  end
+```
+
+`bootstrap` generates role passwords and an Ed25519 key pair on first start. The networkless operator container keeps the private key. PostgreSQL accepts connections on a private Docker network. After its TCP health check succeeds, Alembic installs the schema, seed identities and grants. The API and MCP wait for migration success. The agent also waits for MCP readiness. See [Compose](../compose.yaml) and the [Compose startup order reference](https://docs.docker.com/compose/how-tos/startup-order/).
+
+## Persistent model
+
+See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py) and [row isolation](../migrations/versions/0002_actor_isolation.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
+
+```mermaid
+erDiagram
+    USERS ||--o{ APPOINTMENTS : organizes
+    USERS ||--o{ APPOINTMENT_MEMBERS : attends
+    APPOINTMENTS ||--|{ APPOINTMENT_MEMBERS : contains
+    APPOINTMENT_MEMBERS ||--o| PARTICIPANT_SLOTS : reserves
+    APPOINTMENTS ||--o{ PARTICIPANT_SLOTS : sets_times
+    USERS ||--o{ OPERATIONS : owns
+    APPOINTMENTS |o..o{ AUDIT_EVENTS : relates_to
+    USERS ||..o{ CONVERSATIONS : owns
+    CONVERSATIONS ||--o{ TURNS : contains
+    TURNS ||--o{ TOOL_RUNS : records
+    CONVERSATIONS |o..o{ AUDIT_EVENTS : traces
+    USERS {
+        uuid id PK
+        string name
+        string timezone
+    }
+    APPOINTMENTS {
+        uuid id PK
+        uuid organizer_id FK
+        timestamptz start_at
+        timestamptz end_at
+        string timezone
+        string status
+        int version
+    }
+    APPOINTMENT_MEMBERS {
+        uuid appointment_id PK,FK
+        uuid user_id PK,FK
+        string role
+    }
+    PARTICIPANT_SLOTS {
+        uuid appointment_id PK,FK
+        uuid user_id PK,FK
+        tstzrange period
+    }
+    OPERATIONS {
+        uuid actor_id PK,FK
+        uuid operation_id PK
+        string fingerprint
+        jsonb result
+    }
+    AUDIT_EVENTS {
+        uuid id PK
+        uuid appointment_id
+        uuid correlation_id
+        string tool
+        string status
+        jsonb changes
+    }
+    CONVERSATIONS {
+        uuid id PK
+        uuid actor_id
+        jsonb state
+        uuid active_turn
+        timestamptz lease_until
+        timestamptz expires_at
+    }
+    TURNS {
+        uuid id PK
+        uuid conversation_id FK
+        text message
+        text reply
+        string status
+    }
+    TOOL_RUNS {
+        uuid turn_id PK,FK
+        int step PK
+        jsonb event
+    }
+```
+
+A turn stores one user message and its reply. `state` stores focused meeting ID, clarification or pending proposal. Trace steps belong to the turn. Operational audit rows use separate IDs and survive expiry of agent memory. The scheduler keeps the committed snapshot for every successful mutation under `(actor_id, operation_id)`.
+
+## Booking through the agent
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant A as Agent
+    participant P as Planner
+    participant M as MCP
+    participant S as Scheduler
+    participant DB as PostgreSQL
+    U->>A: Book with Rahul tomorrow at 10
+    A->>DB: Check owner, reserve turn, read recent context
+    DB-->>A: Lease, state, history
+    A->>M: Initialize and discover tools
+    M-->>A: Names, schemas, annotations
+    loop Bounded planning
+        A->>P: Message, tool definitions, verified observations
+        P-->>A: One proposed tool or clarification
+        A->>M: Call find_users or check_availability
+        M->>S: Validated tool and authenticated actor
+        S->>DB: Bounded read and separate audit insert
+        DB-->>S: Result
+        S-->>M: Typed payload
+        M-->>A: Structured observation
+        A->>DB: Append sanitized step
+    end
+    opt All live changes or demo cancellation
+        A->>DB: Store exact proposal, version and expiry
+        A-->>U: Preview
+        U->>A: Yes in same conversation
+        A->>DB: Reserve next turn and load proposal
+    end
+    A->>M: book_appointment with derived operation ID
+    M->>S: Revalidate identity, arguments and policy
+    S->>DB: Claim key, insert meeting and slots, save result and event
+    DB-->>S: Commit or reject conflict
+    S-->>M: Outcome
+    M-->>A: Structured tool result
+    A->>DB: Save verified reference, reply and steps
+    A-->>U: Verified outcome
+```
+
+A planner never holds a database connection while waiting for an external tool or model. A 90-second lease serializes turns within one conversation. On the next message after a stale lease, the repository marks the abandoned turn `unknown` and clears stale state. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
+
+## Concurrent requests and retries
+
+```mermaid
+sequenceDiagram
+    participant R as REST
+    participant M as MCP
+    participant DB as PostgreSQL
+    R->>DB: Insert slots for Alice and Rahul
+    M->>DB: Insert overlapping slots for Sam and Rahul
+    Note over DB: GiST exclusion serializes conflicting reservations
+    R->>DB: Save operation, append audit event and commit
+    DB-->>M: Overlapping range rejected
+    M->>DB: Roll back and record rejection separately
+    R->>DB: Retry same actor and operation ID
+    DB-->>R: Original snapshot if fingerprint matches
+```
+
+Either contender may win. A participant has a half-open range `[start, end)`. A composite foreign key ties slot times to their appointment. On reschedule the new times cascade to all slots and PostgreSQL checks them in the same transaction. On member removal the corresponding slot cascades away. Cancellation releases all slots while retaining membership, history and a terminal `cancelled` record. A failed change rolls back the operation claim too. The [PostgreSQL range constraint documentation](https://www.postgresql.org/docs/17/rangetypes.html#RANGETYPES-CONSTRAINT) describes the underlying mechanism.
+
+## Trace a request
+
+An HTTP caller receives `X-Request-ID` and `X-Correlation-ID`. The agent forwards correlation and conversation IDs to MCP. Each MCP call has its own HTTP request ID. The agent stores its parent request ID with the turn. Use `GET /api/v1/conversations/{id}/runs` on port 8002 and `GET /api/v1/appointments/{id}/history` on port 8000. The first shows the actions considered and attempted. The second shows up to 100 committed changes. Cross-reference both with `audit_events.correlation_id` for operator diagnostics.

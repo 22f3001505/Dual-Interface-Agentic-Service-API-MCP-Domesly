@@ -1,0 +1,118 @@
+# Scheduling interfaces
+
+The REST server exposes [Swagger UI](http://127.0.0.1:8000/docs) and [OpenAPI JSON](http://127.0.0.1:8000/openapi.json). The MCP server accepts [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) at `http://127.0.0.1:8001/mcp`. It uses the [official Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x) with stateless JSON responses. Each request carries a bearer token. The caller's identity comes from the token. With Compose, `MCP_PORT` sets both the published port and the permitted loopback origins.
+
+## Try both interfaces on one appointment
+
+Run these commands from the project directory after starting Compose. The local operator can issue one-hour tokens for Alice, Rahul, Priya and Sam. Keep these tokens private. The example uses Python 3 on the host for UUIDs and dates, and the SDK already installed in the agent container.
+
+```sh
+TOKEN=$(docker compose run --rm --no-deps -T bootstrap token Alice)
+export TOKEN
+API=http://127.0.0.1:8000/api/v1
+curl -fsS -H "Authorization: Bearer $TOKEN" "$API/users?query=Rahul"
+
+KEY=$(python3 -c 'import uuid; print(uuid.uuid4())')
+BODY=$(python3 - <<'PY'
+import datetime as dt, json
+start = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)).replace(
+    hour=9, minute=0, second=0, microsecond=0
+)
+print(json.dumps(dict(title="Design review", timezone="UTC",
+                      start_at=start.isoformat(),
+                      end_at=(start + dt.timedelta(minutes=30)).isoformat())))
+PY
+)
+curl -fsS -X POST "$API/appointments" \
+  -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $KEY" \
+  -H 'Content-Type: application/json' -d "$BODY"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$API/operations/$KEY"
+```
+
+The example reserves 09:00–09:30 UTC two days from today. Repeat the POST with the same `KEY` and `BODY` to retrieve the original booking. The following independent client discovers the tools, resolves the committed booking, adds Rahul and cancels the appointment to release the slot.
+
+```sh
+export KEY
+docker compose exec -T -e TOKEN -e KEY agent python - <<'PY'
+import asyncio, os, uuid
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+async def main():
+    headers = {"Authorization": "Bearer " + os.environ["TOKEN"]}
+    async with (
+        httpx.AsyncClient(headers=headers, trust_env=False) as http,
+        streamable_http_client(os.environ["MCP_URL"], http_client=http) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        print([tool.name for tool in (await session.list_tools()).tools])
+
+        async def invoke(name, **args):
+            result = await session.call_tool(name, args)
+            if result.isError or not result.structuredContent:
+                raise RuntimeError(result.content)
+            return result.structuredContent["data"]
+
+        op = await invoke("get_operation_status", operation_id=os.environ["KEY"])
+        meeting = op["result"]
+        [guest] = (await invoke("find_users", query="Rahul"))["users"]
+        updated = await invoke("add_meeting_member", appointment_id=meeting["id"],
+                               user_id=guest["id"], expected_version=meeting["version"],
+                               operation_id=str(uuid.uuid4()))
+        print(updated["members"])
+        final = await invoke("cancel_appointment", appointment_id=updated["id"],
+                             expected_version=updated["version"], operation_id=str(uuid.uuid4()))
+        print(final["status"])
+
+asyncio.run(main())
+PY
+unset TOKEN KEY
+```
+
+## Operation reference
+
+All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON object with the same path, query and body fields combined. Path placeholders are UUIDs. A time window consists of `start_at`, `end_at` and `timezone`.
+
+| REST | MCP | Additional inputs and effect |
+|---|---|---|
+| `GET /users` | `find_users` | Supply `query` to search names. Returns up to 25 users. |
+| `POST /availability/check` | `check_availability` | Send a window and optional `member_ids`. Returns a single `available` flag for the group including the caller. |
+| `POST /appointments` | `book_appointment` | Send a window, `title` and optional `member_ids`. The caller becomes organizer. |
+| `GET /appointments` | `list_appointments` | Optional query fields `start_at`, `end_at`, `status`, `limit`, `offset`. |
+| `GET /appointments/{appointment_id}` | `get_appointment` | Returns the current appointment, member roles and version. |
+| `PATCH /appointments/{appointment_id}/reschedule` | `reschedule_appointment` | Supply a replacement window. Keeps the same ID and members. |
+| `POST /appointments/{appointment_id}/cancel` | `cancel_appointment` | No body. Cancels the appointment and releases every slot. |
+| `GET /appointments/{appointment_id}/members` | `list_meeting_members` | Includes the organizer. |
+| `POST /appointments/{appointment_id}/members` | `add_meeting_member` | Supply `user_id` and optional `role`, which defaults to `required`. |
+| `PATCH /appointments/{appointment_id}/members/{user_id}` | `update_meeting_member` | Supply `role` as `required` or `optional`. Both reserve time. |
+| `DELETE /appointments/{appointment_id}/members/{user_id}` | `remove_meeting_member` | No body. Releases that guest's slot. |
+| `GET /appointments/{appointment_id}/history` | `appointment_history` | Up to 100 committed changes, newest first. |
+| `GET /operations/{operation_id}` | `get_operation_status` | Returns the caller's original committed result and tool name. |
+
+### Mutations and read access
+
+- Use a fresh UUID for each write, supplied as the REST `Idempotency-Key` header or MCP `operation_id`. Use that same key to reconcile a lost response. A missing operation means there is no committed record visible yet. A concurrent request can still be in progress.
+- To change an existing appointment, pass the current `expected_version` as a REST query parameter or MCP argument. This is optional and protects against stale edits. On `version_conflict`, read the latest appointment and confirm the intended change.
+- Members can read their meetings. Only the organizer may change upcoming scheduled meetings. Cancellation is terminal. Guests removed from a meeting lose read access.
+- Choose a future time, an IANA timezone and ISO timestamps including UTC or a valid offset for the zone. Duration must be 5 minutes to 8 hours. Adjacent slots are allowed. Up to 20 distinct guests may be invited. Exclude the organizer from the guest list.
+- Calendar filters select appointments overlapping the supplied interval. Results are ordered by start time, then ID. Status accepts `scheduled` or `cancelled`. Page size defaults to 25 with a maximum of 100. Offset ranges from 0 to 10,000. URL-encode positive UTC offsets in query strings.
+
+### Responses and errors
+
+REST returns the resource directly. Booking returns HTTP 201. All other successful operations return 200, including member removal, which returns the updated appointment. A failed operation returns a JSON object such as `{"error":{"code":"conflict","message":"Calendar conflict. Check availability again."}}`.
+
+| HTTP status | Meaning |
+|---|---|
+| 401 | Missing, invalid or expired token |
+| 403 | Caller is forbidden to make the requested change |
+| 404 | Missing or inaccessible resource |
+| 409 | Calendar overlap, stale version, invalid state or reused key with different arguments |
+| 413 / 422 | Body larger than 64 KiB or invalid input |
+| 429 | Per-actor rate limit reached |
+| 503 | Dependency failure or unverified outcome. Reconcile the operation ID before retrying. |
+
+MCP tool responses include both JSON text and `structuredContent`. A successful availability check might return `{"ok":true,"data":{"available":false},"error":null}`. Domain errors set `isError` and return `{"ok":false,"data":{},"error":{"code":"validation","message":"Invalid arguments. Check the tool schema."}}`. Authentication failures occur at the HTTP boundary before discovery or tool execution.
+
+For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. The latter checks the database roles used by the process.

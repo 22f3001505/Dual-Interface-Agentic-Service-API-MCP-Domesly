@@ -1,0 +1,124 @@
+name: domesly
+
+x-image: &image
+  image: ${COMPOSE_PROJECT_NAME:-domesly}-app:local
+  pull_policy: never
+
+x-app: &app
+  <<: *image
+  init: true
+  networks: [default, storage]
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 30s
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+  volumes:
+    - public:/run/domesly/public:ro
+    - writer:/run/domesly/writer:ro
+    - reader:/run/domesly/reader:ro
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=4)"]
+    interval: 10s
+    start_period: 8s
+    start_interval: 2s
+    timeout: 5s
+    retries: 5
+
+services:
+  bootstrap:
+    <<: *image
+    build: .
+    user: "0:0"
+    network_mode: none
+    entrypoint: [python, -m, scripts.bootstrap]
+    command: [init]
+    volumes:
+      - private:/run/domesly/private
+      - public:/run/domesly/public
+      - admin:/run/domesly/admin
+      - writer:/run/domesly/writer
+      - reader:/run/domesly/reader
+      - agentdb:/run/domesly/agent
+
+  postgres:
+    networks: [storage]
+    image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    environment:
+      POSTGRES_DB: domesly
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD_FILE: /run/domesly/admin/password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command: ["postgres", "-c", "log_parameter_max_length_on_error=0", "-c", "log_error_verbosity=terse"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - admin:/run/domesly/admin:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "admin", "-d", "domesly"]
+      interval: 4s
+      start_period: 6s
+      start_interval: 1s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *image
+    networks: [storage]
+    command: [alembic, upgrade, head]
+    depends_on:
+      postgres: {condition: service_healthy}
+    volumes:
+      - admin:/run/domesly/admin:ro
+      - writer:/run/domesly/writer:ro
+      - reader:/run/domesly/reader:ro
+      - agentdb:/run/domesly/agent:ro
+
+  api:
+    <<: *app
+    command: [uvicorn, app.api:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "100"]
+    ports: ["127.0.0.1:${API_PORT:-8000}:8080"]
+
+  mcp:
+    <<: *app
+    command: [uvicorn, app.mcp_server:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "100"]
+    ports: ["127.0.0.1:${MCP_PORT:-8001}:8080"]
+    environment:
+      MCP_PORT: ${MCP_PORT:-8001}
+
+  agent:
+    <<: *app
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      mcp: {condition: service_healthy}
+    command: [uvicorn, app.agent.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "50"]
+    ports: ["127.0.0.1:${AGENT_PORT:-8002}:8080"]
+    environment:
+      MCP_URL: http://mcp:8080/mcp
+      LLM_PROVIDER: ${LLM_PROVIDER:-demo}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+      LLM_MAX_COMPLETION_TOKENS: ${LLM_MAX_COMPLETION_TOKENS:-}
+      CONVERSATION_TTL_DAYS: ${CONVERSATION_TTL_DAYS:-30}
+      CONTEXT_MESSAGES: ${CONTEXT_MESSAGES:-20}
+    volumes:
+      - public:/run/domesly/public:ro
+      - agentdb:/run/domesly/agent:ro
+
+networks:
+  storage:
+    internal: true
+
+volumes:
+  pgdata:
+  admin:
+  writer:
+  reader:
+  agentdb:
+  private:
+  public:

@@ -1,0 +1,214 @@
+"""Bound SQLAlchemy statements. The caller owns the transaction and principal."""
+
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import Any
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import RowMapping, delete, func, insert, literal, select, update
+from sqlalchemy.dialects.postgresql import ARRAY, TSTZRANGE, Range
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app import schemas as s
+from app.tables import (
+    appointment_members as members,
+)
+from app.tables import (
+    appointments,
+    audit_events,
+    operations,
+    users,
+)
+from app.tables import participant_slots as slots
+
+
+async def known_users(conn: AsyncConnection, ids: set[UUID]) -> bool:
+    stmt = select(users.c.id).where(users.c.id.in_(sorted(ids))).limit(len(ids))
+    return len((await conn.execute(stmt)).all()) == len(ids)
+
+
+async def find_users(conn: AsyncConnection, query: str) -> s.Users:
+    # Escape LIKE wildcards so a literal name search cannot become a directory dump.
+    term = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    stmt = (
+        select(users)
+        .where(users.c.name.ilike(f"%{term}%", escape="!"))
+        .order_by(users.c.name, users.c.id)
+        .limit(25)
+    )
+    rows = (await conn.execute(stmt)).mappings()
+    return s.Users(users=[s.User.model_validate(row) for row in rows])
+
+
+async def available(
+    conn: AsyncConnection, actor: UUID, ids: set[UUID], window: s.TimeWindow
+) -> bool:
+    period = Range(window.start_at, window.end_at, bounds="[)")
+    stmt = (
+        select(
+            func.public.domesly_available(
+                literal(sorted(ids), ARRAY(PG_UUID)), literal(period, TSTZRANGE)
+            )
+        )
+        .where(users.c.id == actor)
+        .limit(1)
+    )
+    return (await conn.scalar(stmt)) is True
+
+
+async def _hydrate(conn: AsyncConnection, rows: Sequence[RowMapping]) -> list[s.Appointment]:
+    """Fetch memberships in one bounded batch for both single and paginated reads."""
+    if not rows:
+        return []
+    stmt = (
+        select(members.c.appointment_id, users.c.id, users.c.name, members.c.role)
+        .join_from(members, users)
+        .where(members.c.appointment_id.in_([row["id"] for row in rows]))
+        .order_by(users.c.name, users.c.id)
+        .limit(len(rows) * (s.MAX_GUESTS + 1))
+    )
+    grouped: dict[UUID, list[s.Member]] = defaultdict(list)
+    for attendee in await conn.execute(stmt):
+        grouped[attendee.appointment_id].append(
+            s.Member(id=attendee.id, name=attendee.name, role=attendee.role)
+        )
+    result = []
+    for row in rows:
+        zone = ZoneInfo(row["timezone"])
+        data = dict(row)
+        for field in ("start_at", "end_at"):
+            data[field] = data[field].astimezone(zone)
+        attendees = sorted(grouped[row["id"]], key=lambda member: member.role != "organizer")
+        result.append(s.Appointment(**data, members=attendees))
+    return result
+
+
+async def get_appointment(
+    conn: AsyncConnection, appointment_id: UUID, actor_id: UUID, *, lock: bool = False
+) -> s.Appointment | None:
+    stmt = select(appointments).where(appointments.c.id == appointment_id).limit(1)
+    if lock:
+        # Lock a single parent row before inspecting its members or changing any slots.
+        # The service checks ownership on this private snapshot before returning data.
+        stmt = stmt.where(appointments.c.organizer_id == actor_id).with_for_update()
+    else:
+        stmt = stmt.join(members).where(members.c.user_id == actor_id)
+    rows = (await conn.execute(stmt)).mappings().all()
+    return (await _hydrate(conn, rows))[0] if rows else None
+
+
+async def list_appointments(
+    conn: AsyncConnection, actor_id: UUID, filters: s.ListAppointments
+) -> s.Appointments:
+    stmt = select(appointments).join(members).where(members.c.user_id == actor_id)
+    if filters.start_at:
+        stmt = stmt.where(appointments.c.end_at > filters.start_at)
+    if filters.end_at:
+        stmt = stmt.where(appointments.c.start_at < filters.end_at)
+    if filters.status:
+        stmt = stmt.where(appointments.c.status == filters.status)
+    stmt = (
+        stmt.order_by(appointments.c.start_at, appointments.c.id)
+        .limit(filters.limit)
+        .offset(filters.offset)
+    )
+    rows = (await conn.execute(stmt)).mappings().all()
+    return s.Appointments(appointments=await _hydrate(conn, rows))
+
+
+async def history(conn: AsyncConnection, appointment_id: UUID) -> s.Events:
+    cols = audit_events.c
+    stmt = (
+        select(cols.tool, cols.actor_id, cols.created_at, cols.version, cols.changes)
+        .where(cols.appointment_id == appointment_id, cols.status == "committed")
+        .order_by(cols.version.desc())
+        .limit(100)
+    )
+    rows = (await conn.execute(stmt)).mappings()
+    return s.Events(events=[s.Event.model_validate(row) for row in rows])
+
+
+async def claim(
+    conn: AsyncConnection, actor_id: UUID, operation_id: UUID, tool: str, fingerprint: str
+) -> bool:
+    # On a duplicate, PostgreSQL waits for the owner of this key to commit or roll
+    # back. A fresh SELECT under READ COMMITTED then sees its committed result.
+    stmt = (
+        pg_insert(operations)
+        .values(actor_id=actor_id, operation_id=operation_id, tool=tool, fingerprint=fingerprint)
+        .on_conflict_do_nothing()
+        .returning(operations.c.operation_id)
+    )
+    return (await conn.execute(stmt)).scalar_one_or_none() is not None
+
+
+async def operation(conn: AsyncConnection, actor_id: UUID, operation_id: UUID) -> RowMapping | None:
+    stmt = (
+        select(operations.c.tool, operations.c.fingerprint, operations.c.result)
+        .where(operations.c.actor_id == actor_id, operations.c.operation_id == operation_id)
+        .limit(1)
+    )
+    return (await conn.execute(stmt)).mappings().first()
+
+
+async def complete(
+    conn: AsyncConnection, actor_id: UUID, operation_id: UUID, result: s.Appointment
+) -> None:
+    stmt = (
+        update(operations)
+        .where(operations.c.actor_id == actor_id, operations.c.operation_id == operation_id)
+        .values(result=result.model_dump(mode="json"))
+    )
+    await conn.execute(stmt)
+
+
+async def book(conn: AsyncConnection, appointment_id: UUID, actor_id: UUID, args: s.Book) -> None:
+    data = args.model_dump(include={"title", "start_at", "end_at", "timezone"})
+    await conn.execute(
+        insert(appointments).values(id=appointment_id, organizer_id=actor_id, **data)
+    )
+    roles = {user_id: "required" for user_id in args.member_ids}
+    roles[actor_id] = "organizer"
+    await add_members(conn, appointment_id, args, roles)
+
+
+async def add_members(
+    conn: AsyncConnection,
+    appointment_id: UUID,
+    window: s.TimeWindow,
+    roles: dict[UUID, str],
+) -> None:
+    # Use a consistent order for contenders acquiring multiple calendar slots.
+    pairs = [{"appointment_id": appointment_id, "user_id": key} for key in sorted(roles)]
+    await conn.execute(
+        insert(members), [{**pair, "role": roles[pair["user_id"]]} for pair in pairs]
+    )
+    await conn.execute(
+        insert(slots),
+        [{**pair, "start_at": window.start_at, "end_at": window.end_at} for pair in pairs],
+    )
+
+
+async def change_member(
+    conn: AsyncConnection, appointment_id: UUID, user_id: UUID, role: str | None
+) -> None:
+    condition = (members.c.appointment_id == appointment_id) & (members.c.user_id == user_id)
+    if role is None:
+        await conn.execute(delete(members).where(condition))  # Cascades to exactly one slot.
+    else:
+        await conn.execute(update(members).where(condition).values(role=role))
+
+
+async def revise(conn: AsyncConnection, appointment_id: UUID, **changes: Any) -> None:
+    if changes.get("status") == "cancelled":
+        await conn.execute(delete(slots).where(slots.c.appointment_id == appointment_id))
+    # Updating start/end propagates to slots through their composite foreign key.
+    stmt = (
+        update(appointments)
+        .where(appointments.c.id == appointment_id)
+        .values(version=appointments.c.version + 1, **changes)
+    )
+    await conn.execute(stmt)

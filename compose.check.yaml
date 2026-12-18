@@ -1,0 +1,16 @@
+# Isolated coverage overlay. scripts/check.sh supplies a fresh report directory.
+x-measured: &measured
+  image: ${COMPOSE_PROJECT_NAME}-measured:local
+  entrypoint: ["coverage", "run", "-m"]
+  environment:
+    COVERAGE_FILE: /reports/.coverage
+  volumes:
+    - ${REPORTS:?Run scripts/check.sh}:/reports
+services:
+  api:
+    <<: *measured
+    build:
+      context: .
+      target: measured
+  mcp: *measured
+  agent: *measured
