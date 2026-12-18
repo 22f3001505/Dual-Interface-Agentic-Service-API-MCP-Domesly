@@ -15,6 +15,7 @@ from fastapi.security import HTTPBearer
 from pydantic import BaseModel
 
 from app import auth, db
+from app.agent.providers import provider_ready
 from app.schemas import Error
 
 if TYPE_CHECKING:
@@ -63,7 +64,7 @@ def make_app(
 
     app = FastAPI(
         title=f"Domesly {service.upper()}",
-        version="1.1.0",
+        version="1.2.0",
         lifespan=lifespan,
         openapi_url=None if service == "mcp" else "/openapi.json",
     )
@@ -76,8 +77,10 @@ def make_app(
     @app.get("/health/ready", tags=["Health"])
     async def ready() -> JSONResponse:
         if service == "agent":
-            database, mcp = await asyncio.gather(db.ready("agent"), mcp_ready())
-            healthy = database and mcp
+            database, mcp, provider = await asyncio.gather(
+                db.ready("agent"), mcp_ready(), provider_ready()
+            )
+            healthy = database and mcp and provider
         else:
             healthy = await db.ready("reader") and await db.ready("writer")
         if not healthy:

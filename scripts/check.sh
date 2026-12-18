@@ -14,6 +14,10 @@ export COVERAGE_FILE="$REPORTS/.coverage"
 # Writable by the unprivileged container UID. Files contain only execution counts.
 chmod 0777 "$REPORTS"
 cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        docker compose logs --tail=80 --no-color >&2 || true
+    fi
     docker compose down -v --remove-orphans >/dev/null 2>&1 || true
     docker image rm "$COMPOSE_PROJECT_NAME-app:local" "$COMPOSE_PROJECT_NAME-measured:local" >/dev/null 2>&1 || true
 }

@@ -1,11 +1,13 @@
 """Providers plan one step. Only the runtime can authorize, execute and report it."""
 
+import asyncio
 import json
 import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -44,6 +46,7 @@ class InvalidDecision(Exception):
 
 QUESTIONS = {
     "date_time": "Which date and time? For example, tomorrow at 10 AM.",
+    "clock_period": "Do you mean AM or PM?",
     "appointment": "Which meeting? List your meetings, then say “show” followed by its ID.",
     "member": "Please provide one unambiguous participant name.",
     "intent": "I can schedule meetings, check availability and manage members. What would you like to do?",
@@ -136,30 +139,48 @@ class LiveProvider:
 
     def __init__(self) -> None:
         self.base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        self.model = os.getenv("LLM_MODEL")
-        self.key = os.getenv("LLM_API_KEY")
+        self.model = os.getenv("LLM_MODEL", "").strip()
+        self.key = os.getenv("LLM_API_KEY", "").strip()
         self.reasoning_effort = os.getenv("LLM_REASONING_EFFORT")
         self.completion_limit = os.getenv("LLM_MAX_COMPLETION_TOKENS")
 
-    async def choose(self, turn: Turn, tools: dict[str, Tool]) -> Action:
+    def settings(self) -> Data:
         if not self.model or not self.key:
             raise InvalidDecision("Missing model configuration")
-        payload: Data = {
-            "model": self.model,
-            "messages": _messages(turn),
-            "tools": _functions(tools),
-            "tool_choice": "required",
-            "parallel_tool_calls": False,
-        }
+        try:
+            url = urlsplit(self.base)
+            if (
+                url.scheme not in {"http", "https"}
+                or not url.hostname
+                or url.username is not None
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError
+            _ = url.port
+        except ValueError as exc:
+            raise InvalidDecision("Invalid model endpoint") from exc
+        options: Data = {}
         if self.reasoning_effort:
-            payload["reasoning_effort"] = self.reasoning_effort
+            options["reasoning_effort"] = self.reasoning_effort
         if self.completion_limit:
             if not re.fullmatch(r"[0-9]{1,4}", self.completion_limit):
                 raise InvalidDecision("Invalid model output budget")
             limit = int(self.completion_limit)
             if not 1 <= limit <= 8192:
                 raise InvalidDecision("Invalid model output budget")
-            payload["max_completion_tokens"] = limit
+            options["max_completion_tokens"] = limit
+        return options
+
+    async def choose(self, turn: Turn, tools: dict[str, Tool]) -> Action:
+        payload: Data = {
+            "model": self.model,
+            "messages": _messages(turn),
+            "tools": _functions(tools),
+            "tool_choice": "required",
+            "parallel_tool_calls": False,
+            **self.settings(),
+        }
         async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
             response = await client.post(
                 f"{self.base}/chat/completions",
@@ -183,3 +204,25 @@ class LiveProvider:
             return Action(fn["name"], args)
         except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
             raise InvalidDecision from exc
+
+
+async def provider_ready() -> bool:
+    mode = os.getenv("LLM_PROVIDER", "demo")
+    if mode == "demo":
+        return True
+    if mode != "live":
+        return False
+    provider = LiveProvider()
+    try:
+        provider.settings()
+        async with asyncio.timeout(2), httpx.AsyncClient(trust_env=False) as client:
+            response = await client.get(
+                f"{provider.base}/models", headers={"Authorization": f"Bearer {provider.key}"}
+            )
+            response.raise_for_status()
+            models = response.json()["data"]
+            return isinstance(models, list) and any(
+                isinstance(item, dict) and item.get("id") == provider.model for item in models
+            )
+    except (InvalidDecision, TimeoutError, httpx.HTTPError, KeyError, TypeError, ValueError):
+        return False

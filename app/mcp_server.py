@@ -19,7 +19,7 @@ logging.getLogger("mcp.server").setLevel(logging.ERROR)
 logger = logging.getLogger(__name__)
 server = Server[dict[str, Any], Request](
     "Domesly",
-    version="1.1.0",
+    version="1.2.0",
     instructions=(
         "Use timezone-aware ISO timestamps and an IANA timezone. For mutations, send a fresh "
         "operation_id UUID. Reuse that ID only for an identical retry. The authenticated caller "

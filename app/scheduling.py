@@ -1,5 +1,6 @@
 """The sole scheduling entry point for REST and MCP."""
 
+import asyncio
 import hashlib
 import json
 import time
@@ -221,6 +222,25 @@ async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseMod
     raise Rejected(422, "validation", "Unknown query.")
 
 
+async def _record_read(audit: Audit) -> None:
+    # Writes still commit their audit records atomically. A read has no mutation to
+    # roll back, so return verified data even when the audit writer is unavailable.
+    try:
+        async with asyncio.timeout(0.5), transaction("writer", audit.actor_id) as conn:
+            await audit.record(conn, "read")
+    except (SQLAlchemyError, TimeoutError, OSError):
+        print(
+            json.dumps(
+                {
+                    "event": "audit_unavailable",
+                    "request_id": str(audit.request_id),
+                    "source": audit.source,
+                    "tool": audit.tool,
+                }
+            )
+        )
+
+
 def _db_error(exc: Exception) -> Rejected:
     state = getattr(getattr(exc, "orig", None), "sqlstate", None)
     if state in {"23P01", "40P01"}:
@@ -262,8 +282,7 @@ async def execute(
         else:
             async with transaction("reader", actor_id) as conn:
                 result = await _read(conn, audit, args)
-            async with transaction("writer", actor_id) as conn:
-                await audit.record(conn, "read")
+            await _record_read(audit)
         return s.Result(ok=True, data=result.model_dump(mode="json"))
     except Rejected as exc:
         failure = exc

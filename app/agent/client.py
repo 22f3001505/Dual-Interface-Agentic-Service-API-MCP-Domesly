@@ -1,8 +1,10 @@
 """Authenticated, stateless MCP transport. Never forward provider credentials."""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from types import TracebackType
 from uuid import UUID
 
 import httpx
@@ -25,21 +27,51 @@ class RemoteTools:
             "X-Correlation-ID": str(correlation_id),
             "X-Conversation-ID": str(conversation_id),
         }
+        self._transport = AsyncExitStack()
+        self._active: ClientSession | None = None
+
+    async def __aenter__(self) -> "RemoteTools":
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self._disconnect()
+
+    async def _disconnect(self) -> None:
+        self._active = None
+        # Cleanup errors must not hide a verified business result.
+        with suppress(Exception):
+            await self._transport.aclose()
+
+    async def _connect(self) -> ClientSession:
+        http = await self._transport.enter_async_context(
+            httpx.AsyncClient(headers=self.headers, timeout=10, trust_env=False)
+        )
+        read, write, _ = await self._transport.enter_async_context(
+            streamable_http_client(self.url, http_client=http)
+        )
+        session = await self._transport.enter_async_context(ClientSession(read, write))
+        await session.initialize()
+        return session
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[ClientSession]:
-        # A fresh transport also allows reconciliation after a broken write connection.
+        # Reuse discovery's connection for the rest of this actor's turn. A failed
+        # transport is discarded so reconciliation can open a fresh connection.
         try:
-            async with (
-                httpx.AsyncClient(headers=self.headers, timeout=10, trust_env=False) as http,
-                streamable_http_client(self.url, http_client=http) as (read, write, _),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
-                yield session
+            if self._active is None:
+                self._active = await self._connect()
+            yield self._active
+        except asyncio.CancelledError:
+            await self._disconnect()
+            raise
         except Exception as exc:
             # SDK task groups wrap transport and protocol failures in ExceptionGroup.
-            # Cancellation (BaseException) must propagate to the request owner.
+            await self._disconnect()
             raise ToolUnavailable from exc
 
     async def discover(self) -> dict[str, Tool]:

@@ -261,3 +261,30 @@ async def test_rejected_read_is_audited_without_echoing_sql(
     assert params["request_id"] == request_id and params["status"] == "rejected"
     assert params["error_code"] == "forbidden"
     assert "sensitive SQL" not in str(params) and "private input" not in str(params)
+
+
+async def test_successful_read_survives_audit_writer_outage(monkeypatch, capsys):
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def transaction(role, actor):
+        if role == "writer":
+            raise OperationalError("credentials", {}, RuntimeError("database offline"))
+        yield object()
+
+    monkeypatch.setattr(scheduling, "transaction", transaction)
+    monkeypatch.setattr(scheduling, "_read", AsyncMock(return_value=s.Users(users=[])))
+    request_id = uuid4()
+    result = await scheduling.execute(
+        "find_users",
+        {"query": "private query"},
+        actor_id=OWNER,
+        request_id=request_id,
+        correlation_id=uuid4(),
+        conversation_id=None,
+        source="rest",
+    )
+    assert result.ok and result.data == {"users": []}
+    log = capsys.readouterr().out
+    assert "audit_unavailable" in log and str(request_id) in log
+    assert "private query" not in log and "credentials" not in log

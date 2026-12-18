@@ -1,5 +1,6 @@
 """Verify the live agent against a real model and the running Compose services."""
 
+import argparse
 import re
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -8,48 +9,76 @@ from uuid import uuid4
 from scripts.demo import API, BASE, call
 
 
-def main() -> None:
-    token = subprocess.check_output(
-        ["docker", "compose", "run", "--rm", "-T", "--no-deps", "bootstrap", "token", "Alice"],
-        text=True,
-    ).strip()
+def book_with_model(token: str, *, second_scenario: bool) -> None:
     start = (datetime.now(UTC) + timedelta(days=7, minutes=uuid4().int % 7200)).replace(
         second=0, microsecond=0
     )
     finish = start + timedelta(minutes=30)
+    guest, title = ("Priya", "Roadmap Sync") if second_scenario else ("Rahul", "Model Smoke")
     conversations = BASE + "/api/v1/conversations"
     cid = call(token, conversations, {"timezone": "UTC"})["id"]
     path = f"{conversations}/{cid}"
     messages = path + "/messages"
-    prompt = (
-        f"Book a meeting from {start.isoformat()} to {finish.isoformat()} in UTC. "
-        'Use exactly "Model Smoke" as the title. Invite Rahul and check availability first.'
-    )
+    if second_scenario:
+        prompt = (
+            f'Please pencil in a half-hour call called "{title}" with {guest}. '
+            f"Start at {start.isoformat()} and end at {finish.isoformat()}. "
+            "Make sure both of us are free before proposing it."
+        )
+    else:
+        prompt = (
+            f"Book a meeting from {start.isoformat()} to {finish.isoformat()} in UTC. "
+            f'Use exactly "{title}" as the title. Invite {guest} and check availability first.'
+        )
     proposal = call(token, messages, {"message": prompt})["reply"]
     print("Model proposal", proposal, flush=True)
-    assert proposal.startswith("Book ") and "Rahul" in proposal and "Reply yes or no" in proposal
+    assert proposal.startswith("Book ") and guest in proposal and "Reply yes or no" in proposal
     runs = call(token, path + "/runs")
     read_tools = {row["event"]["tool"] for row in runs if row["event"]["status"] == "ok"}
-    assert {"find_users", "check_availability"} <= read_tools
+    assert {"find_users", "check_availability"} <= read_tools, read_tools
     assert not any(row["event"]["status"] == "committed" for row in runs)
 
     reply = call(token, messages, {"message": "Yes."})["reply"]
     match = re.search(r"ID ([a-f0-9-]{36})", reply)
     assert reply.startswith("Meeting booked") and match, reply
     appointment = API + "/api/v1/appointments/" + match[1]
+    cancelled = False
     try:
         snapshot = call(token, appointment)
-        assert snapshot["status"] == "scheduled"
-        assert snapshot["title"] == "Model Smoke"
+        assert snapshot["status"] == "scheduled" and snapshot["title"] == title
         assert datetime.fromisoformat(snapshot["start_at"]) == start
         assert datetime.fromisoformat(snapshot["end_at"]) == finish
-        assert {m["name"] for m in snapshot["members"]} == {"Alice", "Rahul"}
+        assert {m["name"] for m in snapshot["members"]} == {"Alice", guest}
         attendance = call(token, messages, {"message": "Who is attending that meeting?"})["reply"]
-        assert "Alice" in attendance and "Rahul" in attendance, attendance
+        assert "Alice" in attendance and guest in attendance, attendance
+        if second_scenario:
+            pending = call(token, messages, {"message": "Cancel that meeting."})["reply"]
+            assert pending.startswith("Cancel ") and "Reply yes or no" in pending, pending
+            assert call(token, appointment)["status"] == "scheduled"
+            result = call(token, messages, {"message": "Yes."})["reply"]
+            cancelled = call(token, appointment)["status"] == "cancelled"
+            assert result.startswith("Meeting cancelled") and cancelled, result
     finally:
-        assert call(token, appointment + "/cancel", {})["status"] == "cancelled"
-    print("Real model, MCP, confirmation, conversation context and REST verified.")
+        if not cancelled:
+            assert call(token, appointment + "/cancel", {})["status"] == "cancelled"
+    print(f"Real model, MCP, confirmation, conversation context and REST verified for {title}.")
+
+
+def main(*, extended: bool) -> None:
+    token = subprocess.check_output(
+        ["docker", "compose", "run", "--rm", "-T", "--no-deps", "bootstrap", "token", "Alice"],
+        text=True,
+    ).strip()
+    book_with_model(token, second_scenario=False)
+    if extended:
+        book_with_model(token, second_scenario=True)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--extended",
+        action="store_true",
+        help="Also verify a second phrasing and agent cancellation",
+    )
+    main(extended=parser.parse_args().extended)

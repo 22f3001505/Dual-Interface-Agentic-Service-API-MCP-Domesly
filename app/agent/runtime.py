@@ -51,7 +51,7 @@ class Rejected(Exception):
         self.code = code if code in ERRORS else "invalid"
 
 
-def _validate(action: Action, tools: dict[str, Tool]) -> None:
+def _validate(action: Action, tools: dict[str, Tool]) -> Action:
     if action.name not in tools:
         raise Rejected("invalid")
     # Never resolve remote schema references. The local contract also applies.
@@ -59,9 +59,10 @@ def _validate(action: Action, tools: dict[str, Tool]) -> None:
     if not Draft202012Validator(schema, registry=Registry()).is_valid(action.arguments):
         raise Rejected("validation")
     try:
-        INPUTS[action.name].model_validate(action.arguments)
+        validated = INPUTS[action.name].model_validate(action.arguments)
     except ValidationError as exc:
         raise Rejected("validation") from exc
+    return Action(action.name, validated.model_dump(mode="json", exclude_unset=True))
 
 
 def _matches_change(action: Action, data: Data, actor: UUID | None) -> bool:
@@ -221,14 +222,13 @@ class Agent:
         return data
 
     async def _read(self, action: Action) -> Data:
-        _validate(action, self.tools)
+        action = _validate(action, self.tools)
         return await self._attempt(action.name, lambda: self._invoke(action), TOOL_TIMEOUT + 1)
 
     async def _commit(self, turn: Turn, action: Action) -> str:
         # Never let a model choose the idempotency key. A tool timeout is not a rollback.
         key = {"operation_id": str(uuid5(turn.turn_id, "mutation"))}
-        call = Action(action.name, {**action.arguments, **key})
-        _validate(call, self.tools)
+        call = _validate(Action(action.name, {**action.arguments, **key}), self.tools)
         if self.calls + 2 > MAX_CALLS:
             raise Rejected("limit")
         try:
@@ -256,7 +256,7 @@ class Agent:
         # A failed search or incomplete new request must not silently retarget the
         # next short command to a previous meeting.
         turn.state.pop("last_appointment_id", None)
-        if topic != "date_time":
+        if topic not in {"date_time", "clock_period"}:
             turn.state.pop("booking_draft", None)
         turn.state["clarification"] = topic
         await self._log("clarify", "pending", "Requesting missing information", start, topic=topic)
@@ -339,7 +339,8 @@ class Agent:
             arguments = action.arguments
             if action.name in MUTATIONS:
                 arguments = {**arguments, "operation_id": str(uuid5(turn.turn_id, "mutation"))}
-            _validate(Action(action.name, arguments), self.tools)
+            action = _validate(Action(action.name, arguments), self.tools)
+            arguments = action.arguments
             if "appointment_id" in arguments and not _known_target(
                 turn, arguments["appointment_id"]
             ):
@@ -350,7 +351,10 @@ class Agent:
             if action.name in MUTATIONS:
                 turn.state.pop("clarification", None)
                 turn.state.pop("booking_draft", None)
-                return await self._propose(turn, action)
+                proposal = Action(
+                    action.name, {k: v for k, v in arguments.items() if k != "operation_id"}
+                )
+                return await self._propose(turn, proposal)
             if action.name == "check_availability":
                 if set(action.arguments.get("member_ids", [])) - _resolved_users(turn).keys():
                     return await self._clarify(turn, "member", start)
@@ -407,5 +411,5 @@ async def run(
         case _:
             raise ValueError("LLM_PROVIDER must be demo or live")
     turn = Turn(message, history, state.copy(), datetime.now(ZoneInfo(timezone)), actor_id, turn_id)
-    client = RemoteTools(token, correlation_id, conversation_id)
-    return await Agent(provider, client, record).execute(turn), turn.state
+    async with RemoteTools(token, correlation_id, conversation_id) as client:
+        return await Agent(provider, client, record).execute(turn), turn.state

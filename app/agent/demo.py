@@ -9,15 +9,30 @@ from mcp.types import Tool
 from app.agent.providers import Action, Data, Turn
 
 DAY = r"today|tomorrow|\d{4}-\d{2}-\d{2}"
-CLOCK = r"(?:at |to )?(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)?"
+HOUR_WORDS = dict(
+    zip(
+        "one two three four five six seven eight nine ten eleven twelve".split(),
+        range(1, 13),
+        strict=True,
+    )
+)
+HOUR = r"\d{1,2}|" + "|".join(HOUR_WORDS)
+CLOCK = rf"(?:at |to )?(?P<hour>{HOUR})(?::(?P<minute>\d{{2}}))?\s*(?P<ampm>am|pm)?"
 WHEN = rf"(?:(?:on )?(?P<day>{DAY}) )?{CLOCK}"
 DURATION = r"(?: for (?P<duration>\d{1,3}) (?:min(?:ute)?s?))?"
 NAME = r"[a-z][a-z'-]{0,50}"
 GUESTS = rf"{NAME}(?: and {NAME})?"
 BOOK = re.compile(
-    rf"(?:book|schedule|create) (?:a |an )?(?:meeting|appointment)"
+    rf"(?:book|schedule|create) (?:a |an )?(?:meeting|appointment|call)"
+    rf'(?: (?:titled|called) (?P<title>"[^"]+"|[^"]+?)(?= (?:with |on |at |for |{DAY})|$))?'
     rf"(?: with (?P<before>{GUESTS}))?(?: {WHEN}| (?:on )?(?P<date_only>{DAY}))?"
-    rf"(?: with (?P<after>{GUESTS}))?{DURATION}"
+    rf"(?: with (?P<after>{GUESTS}))?{DURATION}",
+    re.IGNORECASE,
+)
+LEADING_DURATION = re.compile(
+    r"^(?P<verb>book|schedule|create) (?:an? )?(?P<minutes>\d{1,3})[- ]minutes? "
+    r"(?P<kind>meeting|appointment|call)\b",
+    re.IGNORECASE,
 )
 
 
@@ -26,6 +41,7 @@ def clarify(topic: str) -> Action:
 
 
 def _day(value: str | None, today: date) -> date:
+    value = value.lower() if value else None
     if value in {"today", "tomorrow", None}:
         return today + timedelta(days=int(value == "tomorrow"))
     return date.fromisoformat(value)
@@ -44,12 +60,15 @@ def _window(match: re.Match[str], now: datetime, previous: Data | None = None) -
             duration = datetime.fromisoformat(previous["end_at"]) - start
             if not fields["day"]:
                 day = start.astimezone(zone).date()
-        hour = int(fields["hour"])
+        hour_text = fields["hour"].lower()
+        hour = HOUR_WORDS[hour_text] if hour_text in HOUR_WORDS else int(hour_text)
         if period := fields["ampm"]:
             if not 1 <= hour <= 12:
                 return clarify("date_time")
-            hour = hour % 12 + (12 if period == "pm" else 0)
+            hour = hour % 12 + (12 if period.lower() == "pm" else 0)
         elif not fields["minute"]:
+            if "title" in fields and 1 <= hour <= 12:
+                return clarify("clock_period")
             return clarify("date_time")
         start = datetime(
             day.year, day.month, day.day, hour, int(fields["minute"] or 0), tzinfo=zone
@@ -70,7 +89,7 @@ def _users(turn: Turn, names: str) -> list[str] | Action:
         if action.name == "find_users"
     }
     ids = []
-    for name in names.split(" and ") if names else []:
+    for name in names.lower().split(" and ") if names else []:
         if name not in lookups:
             return Action("find_users", {"query": name})
         if len(lookups[name]) != 1:
@@ -79,39 +98,59 @@ def _users(turn: Turn, names: str) -> list[str] | Action:
     return ids
 
 
-def _normalize(message: str) -> str:
-    return " ".join(message.lower().strip(" .!?").split()).removeprefix("please ")
+def _booking_text(message: str) -> str:
+    text = " ".join(message.strip(" .!?").split())
+    text = re.sub(r"^(?:(?:please|can you|could you|would you) )+", "", text, flags=re.I)
+    if match := LEADING_DURATION.match(text):
+        return (
+            f"{match['verb']} a {match['kind']}"
+            + text[match.end() :]
+            + f" for {match['minutes']} minutes"
+        )
+    if match := re.match(r"^pencil in half an hour\b", text, flags=re.I):
+        return "book a meeting" + text[match.end() :] + " for 30 minutes"
+    return text
 
 
 class DemoProvider:
     confirm_writes = False
 
     async def choose(self, turn: Turn, tools: dict[str, Tool]) -> Action:
-        text = _normalize(turn.message)
+        text = _booking_text(turn.message)
         resumed = False
-        if turn.state.get("clarification") == "date_time":
+        if turn.state.get("clarification") in {"date_time", "clock_period"}:
             # Older conversations can resume from their previous user message.
             previous = turn.state.get("booking_draft") or next(
                 (m["content"] for m in reversed(turn.history) if m["role"] == "user"), ""
             )
-            draft = BOOK.fullmatch(_normalize(previous))
-            if draft and (re.fullmatch(WHEN + DURATION, text) or re.fullmatch(DAY, text)):
+            draft = BOOK.fullmatch(_booking_text(previous))
+            if draft and draft["hour"] and text.lower() in {"am", "pm"}:
+                text = draft["hour"] + " " + text
+            clock_only = re.fullmatch(CLOCK + DURATION, text, flags=re.I)
+            day_only = re.fullmatch(DAY, text, flags=re.I)
+            if draft and (re.fullmatch(WHEN + DURATION, text, flags=re.I) or day_only):
                 guests = draft["before"] or draft["after"]
-                title = "book a meeting" + (f" with {guests}" if guests else "")
-                if draft["date_only"] and re.fullmatch(CLOCK + DURATION, text):
-                    text = draft["date_only"] + " " + text
-                elif draft["hour"] and re.fullmatch(DAY, text):
+                prefix = "book a meeting"
+                if draft["title"]:
+                    prefix += f" titled {draft['title']}"
+                if guests:
+                    prefix += f" with {guests}"
+                if (day := draft["date_only"] or draft["day"]) and clock_only:
+                    text = day + " " + text
+                elif draft["hour"] and day_only:
                     clock = draft["hour"] + (f":{draft['minute']}" if draft["minute"] else "")
                     text += f" at {clock}" + (draft["ampm"] or "")
-                if draft["duration"] and " for " not in text:
+                if draft["duration"] and " for " not in text.lower():
                     text += f" for {draft['duration']} minutes"
-                text = title + " " + text
+                text = prefix + " " + text
                 resumed = True
 
         if not resumed:
             turn.state.pop("booking_draft", None)
         last, result = turn.observations[-1] if turn.observations else (Action(""), {})
         booking = BOOK.fullmatch(text)
+        booking_text = text
+        text = text.lower()
         available = re.fullmatch(
             rf"is (?P<person>{NAME}) (?:free|available) {WHEN}{DURATION}", text
         )
@@ -122,15 +161,15 @@ class DemoProvider:
                 return Action("answer")
             window = _window(match, turn.now)
             if isinstance(window, Action):
-                if booking and window.arguments["topic"] == "date_time":
+                if booking and window.arguments["topic"] in {"date_time", "clock_period"}:
                     # Keep the date the user meant even if a later reply crosses midnight.
                     field = "date_only" if booking["date_only"] else "day"
-                    relative = booking[field]
+                    relative = (booking[field] or "").lower()
                     if relative in {"today", "tomorrow"}:
                         begin, end = booking.span(field)
                         date_text = _day(relative, turn.now.date()).isoformat()
-                        text = text[:begin] + date_text + text[end:]
-                    turn.state["booking_draft"] = text
+                        booking_text = booking_text[:begin] + date_text + booking_text[end:]
+                    turn.state["booking_draft"] = booking_text
                 return window
             if booking and match["before"] and match["after"]:
                 return clarify("member")
@@ -141,7 +180,8 @@ class DemoProvider:
             window["member_ids"] = people
             if last.name != "check_availability":
                 return Action("check_availability", window)
-            return Action("book_appointment", {"title": "Meeting", **window})
+            title = (match["title"] or "Meeting").strip('"')
+            return Action("book_appointment", {"title": title, **window})
 
         appointment = turn.state.get("last_appointment_id")
         ref = {"appointment_id": appointment}

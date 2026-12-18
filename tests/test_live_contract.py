@@ -6,13 +6,15 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from mcp import ClientSession
 
 from app.agent import runtime
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("lose_commit_response", [False, True])
 async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
-    monkeypatch, mcp_url, api_url, headers, user_ids
+    monkeypatch, mcp_url, api_url, headers, user_ids, lose_commit_response
 ):
     monkeypatch.setenv("LLM_PROVIDER", "live")
     monkeypatch.setenv("LLM_BASE_URL", "https://model.invalid/v1")
@@ -26,10 +28,13 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
         timezone="UTC",
     )
     calls = []
+    mcp_requests = []
     send = httpx.AsyncClient.send
 
     async def model_or_network(self, request, **kwargs):
         if request.url.host != "model.invalid":
+            if str(request.url) == mcp_url and request.method == "POST":
+                mcp_requests.append(json.loads(request.content)["method"])
             return await send(self, request, **kwargs)
         assert request.url.path == "/v1/chat/completions"
         assert request.headers["authorization"] == "Bearer fake-model-token"
@@ -56,6 +61,19 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
         return httpx.Response(200, request=request, json={"choices": [choice]})
 
     monkeypatch.setattr(httpx.AsyncClient, "send", model_or_network)
+    call_tool = ClientSession.call_tool
+    mutations = 0
+
+    async def call_with_fault(self, name, *args, **kwargs):
+        nonlocal mutations
+        result = await call_tool(self, name, *args, **kwargs)
+        if name == "book_appointment":
+            mutations += 1
+            if lose_commit_response:
+                raise httpx.ReadError("Simulated loss of a committed response")
+        return result
+
+    monkeypatch.setattr(ClientSession, "call_tool", call_with_fault)
     steps = []
 
     async def record(event):
@@ -81,8 +99,16 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
     assert "yes or no" in preview and "Rahul" in preview
     assert calls == ["find_users", "check_availability", "book_appointment"]
     assert not any(s["status"] == "committed" for s in steps)
+    assert mcp_requests.count("initialize") == 1
+    assert mcp_requests.count("tools/call") == 2
     reply, state = await ask("Yes", state)
     assert "Meeting booked" in reply and len(calls) == 3
+    assert mutations == 1
+    assert mcp_requests.count("initialize") == (3 if lose_commit_response else 2)
+    assert (
+        any(s["status"] == "committed" and "after retryable failure" in s["summary"] for s in steps)
+        is lose_commit_response
+    )
     async with httpx.AsyncClient(base_url=api_url, headers=headers, trust_env=False) as api:
         path = "appointments/" + state["last_appointment_id"]
         snapshot = (await api.get(path)).json()
