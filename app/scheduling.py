@@ -93,6 +93,11 @@ def _participants(actor: UUID, guests: list[UUID]) -> set[UUID]:
     return {actor, *guests}
 
 
+def _require_upcoming(current: s.Appointment) -> None:
+    if current.status != "scheduled" or current.start_at <= datetime.now(UTC):
+        raise Rejected(409, "invalid_state", "Only upcoming scheduled appointments can change.")
+
+
 def _authorize_change(current: s.Appointment, actor_id: UUID, args: s.ExistingMutation) -> None:
     if current.organizer_id != actor_id:
         raise Rejected(403, "forbidden", "Only the organizer can change this appointment.")
@@ -100,8 +105,7 @@ def _authorize_change(current: s.Appointment, actor_id: UUID, args: s.ExistingMu
         raise Rejected(
             409, "version_conflict", "Appointment changed. Read it again before editing."
         )
-    if current.status != "scheduled" or current.start_at <= datetime.now(UTC):
-        raise Rejected(409, "invalid_state", "Only upcoming scheduled appointments can change.")
+    _require_upcoming(current)
 
 
 def _member_change(
@@ -171,6 +175,7 @@ async def _mutate(
 
     # Check time and version after checking for a committed retry. A valid replay
     # remains valid even after the appointment has changed or its start has passed.
+    current = None
     if isinstance(args, s.Book):
         _future(args)
         if not await repo.known_users(conn, _participants(actor, args.member_ids)):
@@ -200,6 +205,13 @@ async def _mutate(
     audit.version = result.version
     await repo.complete(conn, actor, args.operation_id, result)
     await audit.record(conn, "committed")
+
+    # Any write can wait on a lock. Recheck both the original and proposed
+    # starts after the final await, while the entire transaction can roll back.
+    if current is not None:
+        _require_upcoming(current)
+    if isinstance(args, s.TimeWindow):
+        _future(args)
     return result
 
 
@@ -307,6 +319,9 @@ async def execute(
             await _record_outcome(audit, "read")
         return s.Result(ok=True, data=result.model_dump(mode="json"))
     except Rejected as exc:
+        # A late rejection rolls back the tentative version and its history.
+        audit.version = None
+        audit.changes = {}
         failure = exc
     except UnsafeRead:
         failure = Rejected(403, "forbidden", "Read prohibited by database policy.")

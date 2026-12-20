@@ -193,3 +193,42 @@ async def test_booking_rejects_misplaced_fields_and_malformed_json(
             assert result.status_code == 422
             assert "private" not in result.text
         execute.assert_not_awaited()
+
+
+def test_mcp_output_rejects_an_inconsistent_roster_even_when_json_shape_matches():
+    # A structurally valid member list can still contradict the scheduling contract.
+    roster = {"members": [{"id": str(uuid4()), "name": "Alice", "role": "required"}]}
+    result = schemas.Result(ok=True, data=roster)
+    with pytest.raises(ValueError, match="^Unexpected tool response$"):
+        mcp_server._response("list_meeting_members", result)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        schemas.Result(ok=False),
+        schemas.Result(
+            ok=True, data={"available": True}, error=schemas.Error(code="invalid", message="bad")
+        ),
+        schemas.Result(
+            ok=False, data={"available": True}, error=schemas.Error(code="invalid", message="bad")
+        ),
+        schemas.Result(ok=True, data={"available": "true"}),
+    ],
+)
+def test_mcp_output_rejects_inconsistent_envelopes_and_wrong_boolean_type(result):
+    with pytest.raises(ValueError, match="^Unexpected tool response$"):
+        mcp_server._response("check_availability", result)
+
+
+def test_mcp_typed_output_matches_both_serializations_and_discovery():
+    import json
+
+    result = schemas.Result(
+        ok=True, data={"members": [{"name": "Alice", "role": "organizer", "id": str(uuid4())}]}
+    )
+    response = mcp_server._response("list_meeting_members", result)
+    assert response.structuredContent == json.loads(response.content[0].text)
+    Draft202012Validator(mcp_server._OUTPUT_SCHEMAS["list_meeting_members"]).validate(
+        response.structuredContent
+    )

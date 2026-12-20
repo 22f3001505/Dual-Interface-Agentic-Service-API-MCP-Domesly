@@ -4,11 +4,11 @@ import logging
 import os
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.routing import Route
 
@@ -62,7 +62,6 @@ def _output_schema(name: str) -> dict[str, Any]:
 # These descriptions depend only on the release, never on a caller or session.
 # Generate them once before the event loop starts serving discovery requests.
 _OUTPUT_SCHEMAS = {name: _output_schema(name) for name in schemas.INPUTS}
-_VALIDATORS = {name: Draft202012Validator(schema) for name, schema in _OUTPUT_SCHEMAS.items()}
 _TOOLS = tuple(
     types.Tool(
         name=name,
@@ -92,12 +91,22 @@ async def list_tools() -> list[types.Tool]:
 
 
 def _response(name: str, result: schemas.Result) -> types.CallToolResult:
-    # Validate the wire representation with the same contract advertised by
-    # discovery. Do not let SDK diagnostics echo invalid result values.
-    data = result.model_dump(mode="json")
-    validator = _VALIDATORS.get(name)
-    if (not validator and result.ok) or (validator and not validator.is_valid(data)):
+    # CallToolResult bypasses SDK output checks. Use the same compiled models
+    # that publish discovery schemas, including cross-field scheduling checks.
+    if result.ok:
+        model = schemas.OUTPUTS.get(name)
+        if model is None or result.error is not None:
+            raise ValueError("Unexpected tool response")
+        try:
+            payload = model.model_validate(result.data)
+            # Re-serialize the validated object so both representations have
+            # canonical timestamps, identifiers and field types.
+            result = schemas.Result(ok=True, data=payload.model_dump(mode="json"))
+        except ValidationError:
+            raise ValueError("Unexpected tool response") from None
+    elif result.error is None or result.data:
         raise ValueError("Unexpected tool response")
+    data = result.model_dump(mode="json")
     return types.CallToolResult(
         isError=not result.ok,
         structuredContent=data,

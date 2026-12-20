@@ -152,15 +152,21 @@ async def respond(
                 stage=lease.stage,
             )
     except (Exception, asyncio.CancelledError) as exc:
-        # Unknown is itself a terminal outcome. A failed finish rolls back its
-        # terminal step as well, leaving a recoverable lease and private intent.
-        result = await lease.finish(
-            memory.unknown_reply(lease.id),
-            {},
-            "unknown",
-            duration_ms=round(1000 * (time.monotonic() - then)),
-            error=type(exc).__name__,
-        )
+        duration_ms = round(1000 * (time.monotonic() - then))
+        if lease.write_possible or isinstance(exc, runtime.UnknownOutcome):
+            # A failed finish leaves a recoverable lease and private intent.
+            result = await lease.finish(
+                memory.unknown_reply(lease.id),
+                {},
+                "unknown",
+                duration_ms=duration_ms,
+                error=type(exc).__name__,
+            )
+        else:
+            result = await lease.interrupted_before_write(
+                error="planning_timeout" if isinstance(exc, TimeoutError) else type(exc).__name__,
+                duration_ms=duration_ms,
+            )
         if isinstance(exc, asyncio.CancelledError):
             raise
         return result

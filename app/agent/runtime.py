@@ -460,8 +460,10 @@ class Agent:
             turn.clear_draft()
             turn.state["last_appointment_id"] = arguments["appointment_id"]
             return render(Action("list_meeting_members", arguments), data)
-        if action.name == "get_appointment":
-            turn.state["last_appointment_id"] = data["id"]
+        if action.name in {"get_appointment", "appointment_history"}:
+            # History is authorized for the requested appointment, but its
+            # result contains events only. Preserve the verified request ID.
+            turn.state["last_appointment_id"] = arguments["appointment_id"]
         elif action.name == "list_appointments":
             meetings = data["appointments"]
             first_page = action.arguments.get("offset", 0) == 0 and not arguments.get("cursor")
@@ -522,8 +524,7 @@ class Agent:
             return await self._clarify(turn, "member_change", start)
         for _ in range(MAX_STEPS):
             start = monotonic()
-            # Recognized moves use the selected meeting's date, duration and
-            # timezone. A model cannot substitute a different move or target.
+            # Bind recognized moves to the selected meeting before model planning.
             action = plan_move(turn)
             if action is None:
                 action = await self._attempt(

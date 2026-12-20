@@ -38,6 +38,7 @@ class MoveDraft(Stored):
     id: UUID
     version: int = Field(ge=1, strict=True)
     day: date
+    explicit_day: bool | None = None  # Absent in drafts saved before 1.4.1.
     hour: str | None
     expires: float
 

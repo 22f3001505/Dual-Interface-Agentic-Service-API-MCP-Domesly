@@ -22,6 +22,7 @@ async def test_unverified_turn_cannot_preserve_pending_change(monkeypatch, error
         [],
         uuid4(),
         datetime.now(UTC),
+        write_possible=True,
     )
     record = AsyncMock()
     finish = AsyncMock(return_value={"status": "unknown"})
@@ -48,6 +49,34 @@ async def test_unverified_turn_cannot_preserve_pending_change(monkeypatch, error
     record.assert_not_awaited()
     assert finish.await_args.kwargs["error"] == type(error).__name__
     assert "never logged" not in str(finish.await_args)
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), asyncio.CancelledError()])
+async def test_interruption_before_a_write_never_invents_a_pending_operation(monkeypatch, error):
+    lease = memory.Lease(uuid4(), uuid4(), "UTC", {}, [], uuid4(), datetime.now(UTC))
+    finish = AsyncMock(return_value={"status": "completed"})
+    monkeypatch.setattr(lease, "finish", finish)
+    monkeypatch.setattr(memory, "reserve", AsyncMock(return_value=lease))
+    monkeypatch.setattr(runtime, "run", AsyncMock(side_effect=error))
+    request = SimpleNamespace(
+        state=SimpleNamespace(
+            actor_id=lease.actor, request_id=uuid4(), correlation_id=uuid4(), token="test"
+        )
+    )
+    result = main.respond(
+        request, lease.conversation_id, main.Prompt(message="Book a meeting"), uuid4(), EmptyQuery()
+    )
+    if isinstance(error, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await result
+        assert finish.await_args.kwargs["error"] == "CancelledError"
+    else:
+        assert (await result)["status"] == "completed"
+        assert finish.await_args.kwargs["error"] == "planning_timeout"
+    reply, state = finish.await_args.args
+    assert "before any change" in reply
+    assert str(uuid5(lease.id, "mutation")) not in reply
+    assert not state
 
 
 @pytest.mark.parametrize("failure", ["missing", "unavailable", "different_change"])

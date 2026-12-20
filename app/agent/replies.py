@@ -75,10 +75,8 @@ def render(action: Action, data: Data, *, names: dict[str, str] | None = None) -
         group = "you and " + ", ".join(guests) if guests else "you"
         return f"The slot on {_when(action.arguments)} is {status} for {group}."
     if name == "appointment_history":
-        return (
-            "\n".join(f"{event['created_at']} {event['tool']}" for event in data["events"])
-            or "No events yet."
-        )
+        events = "\n".join(f"{event['created_at']} {event['tool']}" for event in data["events"])
+        return f"History for {action.arguments['appointment_id']}\n{events or 'No events yet.'}"
     if name == "list_appointments":
         meetings = data["appointments"]
         return (

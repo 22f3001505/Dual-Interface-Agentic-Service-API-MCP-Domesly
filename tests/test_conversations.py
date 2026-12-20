@@ -158,7 +158,8 @@ async def test_duplicate_concurrent_turn(agent):
     assert len((await agent.get(path + "/messages")).json()) == 2
 
 
-async def test_expiry_and_abandoned_turn_recovery(agent):
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_expiry_and_abandoned_turn_recovery(agent, legacy):
     """Simulate time passing in the database, without waiting for a real lease timeout."""
     import subprocess
 
@@ -200,9 +201,23 @@ async def test_expiry_and_abandoned_turn_recovery(agent):
             state='{"pending_action":{"name":"cancel_appointment"}}' WHERE id=:'cid';
         COMMIT;
     """)
+    if not legacy:
+        fixture("UPDATE conversations SET in_flight='{}' WHERE id=:'cid';")
     replay = await agent.post(path + "/messages", headers=turn(key), json={"message": "Yes"})
-    assert replay.json()["status"] == "unknown"
-    assert str(uuid5(tid, "mutation")) in replay.json()["reply"]
+    if legacy:
+        assert replay.json()["status"] == "unknown"
+        assert str(uuid5(tid, "mutation")) in replay.json()["reply"]
+    else:
+        assert replay.json()["status"] == "completed"
+        assert "before any change" in replay.json()["reply"]
+        assert str(uuid5(tid, "mutation")) not in replay.json()["reply"]
+        assert (
+            fixture(
+                "SELECT event->>'recovered' FROM tool_runs WHERE turn_id=:'tid' "
+                "AND NOT event ? 'operation_id';"
+            )
+            == "true"
+        )
     assert "no active confirmation" in (await ask(agent, path, "Yes"))["reply"]
     fixture("UPDATE conversations SET expires_at=now()-interval '1 day' WHERE id=:'cid';")
     assert (await agent.get(path + "/messages")).status_code == 404
@@ -229,5 +244,13 @@ async def test_titled_booking_and_move_clarification_survive_separate_turns(agen
         moved = (await agent.get(appointment)).json()
         assert moved["start_at"].startswith(date + "T11:00:00")
         assert moved["version"] == 2 and moved["members"] == snapshot["members"]
+        next_day = (datetime.fromisoformat(date) + timedelta(days=1)).date().isoformat()
+        for prompt in ("Move it", next_day):
+            assert "date and time" in (await ask(agent, path, prompt))["reply"]
+        assert (await agent.get(appointment)).json()["version"] == 2
+        assert "rescheduled" in (await ask(agent, path, "2 PM"))["reply"]
+        moved = (await agent.get(appointment)).json()
+        assert moved["start_at"].startswith(next_day + "T14:00:00")
+        assert moved["version"] == 3
     finally:
         assert (await agent.post(appointment + "/cancel", headers=turn())).status_code == 200

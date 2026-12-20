@@ -29,6 +29,10 @@ GUESTS = rf"{NAME}(?:{SEPARATOR}{NAME})?"
 # Stop an unquoted title at the first scheduling clause. Backtracking into
 # "with ..." could otherwise turn malformed guest lists into solo bookings.
 TITLE = rf'"[^"]+"|(?>[^"]+?(?= (?:with |on |at |for |{DAY}\b)|$))'
+# Require quotes for literal names or guest instructions inside a title.
+TITLE_RESERVED = {name_key(name) for name in USERS} | set(
+    "with invite inviting add adding include including guest guests attendee attendees".split()
+)
 BOOK = re.compile(
     rf"(?:book|schedule|create) (?:a |an )?(?:meeting|appointment|call)"
     rf"(?: (?:titled|called) (?P<title>{TITLE}))?"
@@ -82,7 +86,10 @@ def _window(match: re.Match[str], now: datetime, previous: Data | None = None) -
         count = 1 if value == "an" else HOUR_WORDS.get(value) or int(value)
         hours = (fields.get("unit") or "").lower().startswith("h")
         duration = timedelta(minutes=count * 60 if hours else count)
-        day = _day(fields.get("day"), now.astimezone(zone).date())
+        # A dated request uses the conversation's wall clock. A clock-only
+        # move keeps the appointment's original local day and timezone.
+        clock_zone = now.tzinfo if fields.get("day") else zone
+        day = _day(fields.get("day"), now.date())
         if previous:
             start = datetime.fromisoformat(previous["start_at"])
             duration = datetime.fromisoformat(previous["end_at"]) - start
@@ -99,11 +106,12 @@ def _window(match: re.Match[str], now: datetime, previous: Data | None = None) -
                 return clarify("clock_period")
             return clarify("date_time")
         start = datetime(
-            day.year, day.month, day.day, hour, int(fields["minute"] or 0), tzinfo=zone
+            day.year, day.month, day.day, hour, int(fields["minute"] or 0), tzinfo=clock_zone
         )
         # Gaps and folds cannot be unambiguously represented by this grammar.
         if start.utcoffset() != start.replace(fold=1).utcoffset():
             return clarify("time_zone")
+        start = start.astimezone(zone)
         end = (start.astimezone(UTC) + duration).astimezone(zone)
     except (ValueError, OverflowError):
         return clarify("date_time")
@@ -133,15 +141,17 @@ def _resume_schedule(turn: Turn, text: str) -> str:
     if not draft or (draft.re is BOOK and draft["before"] and draft["after"]):
         return text
     if turn.state.get("clarification") == "member":
-        # A single corrected name can replace one unresolved guest. Multiple
-        # guests require a fresh request to avoid silently dropping a person.
-        if re.fullmatch(NAME, text, flags=re.I) and name_key(text) in {
-            name_key(name) for name in USERS
-        }:
+        # Replace only a unique unresolved name. Re-run MCP directory checks
+        # for the full roster, including guests retained from the draft.
+        known = {name_key(name) for name in USERS}
+        if name_key(text) in known:
             field = "person" if draft.re is AVAILABLE else "before" if draft["before"] else "after"
-            if draft[field] and len(guest_names(draft[field])) == 1:
+            guests = list(guest_names(draft[field] or ""))
+            missing = [i for i, guest in enumerate(guests) if guest not in known | {"i", "me"}]
+            if len(missing) == 1 and name_key(text) not in guests:
+                guests[missing[0]] = text
                 start, end = draft.span(field)
-                return previous[:start] + text + previous[end:]
+                return previous[:start] + " and ".join(guests) + previous[end:]
         return text
     if turn.state.get("clarification") not in TIME_TOPICS:
         return text
@@ -161,8 +171,8 @@ def _resume_schedule(turn: Turn, text: str) -> str:
         prefix = "book a meeting"
         if draft["title"]:
             prefix += f" titled {draft['title']}"
-        if guests := draft["before"] or draft["after"]:
-            prefix += f" with {guests}"
+        if original_guests := draft["before"] or draft["after"]:
+            prefix += f" with {original_guests}"
     day = draft["date_only"] or draft["day"]
     if day and re.fullmatch(CLOCK + DURATION, text, flags=re.I):
         text = day + " " + text
@@ -204,7 +214,11 @@ def schedule_request(turn: Turn) -> SlotRequest | None:
     if not match:
         return None
     if match.re is BOOK:
-        title = (match["title"] or "Meeting").strip('"')
+        title = match["title"] or "Meeting"
+        if title.startswith('"'):
+            title = title[1:-1]
+        elif any(not word.isalnum() or name_key(word) in TITLE_RESERVED for word in title.split()):
+            return None
         guests = guest_names(match["before"] or "") + guest_names(match["after"] or "")
     else:
         title = None
@@ -307,10 +321,11 @@ def move_request(turn: Turn) -> re.Match[str] | None:
 
 def remember_move(turn: Turn, move: re.Match[str], result: Data) -> None:
     zone = ZoneInfo(result["timezone"])
+    value = move["day"] or move["date_only"]
     try:
         day = (
-            _day(value, turn.now.astimezone(zone).date())
-            if (value := move["day"] or move["date_only"])
+            _day(value, turn.now.date())
+            if value
             else datetime.fromisoformat(result["start_at"]).astimezone(zone).date()
         )
     except ValueError:
@@ -320,6 +335,7 @@ def remember_move(turn: Turn, move: re.Match[str], result: Data) -> None:
         "id": result["id"],
         "version": result["version"],
         "day": day.isoformat(),
+        "explicit_day": bool(value),
         "hour": move["hour"],
         "expires": turn.now.timestamp() + 300,
     }
@@ -338,11 +354,15 @@ def plan_move(turn: Turn) -> Action | None:
             and text in {"am", "pm"}
         ):
             clock = draft["hour"] + " " + text
-        if re.fullmatch(CLOCK, clock):
-            clock = draft["day"] + " " + clock
-        if re.fullmatch(WHEN, clock):
+        if re.fullmatch(WHEN, clock) or re.fullmatch(rf"(?:on )?(?:{DAY})", clock):
             if turn.now.timestamp() > draft["expires"]:
                 return clarify("appointment")
+            if re.fullmatch(CLOCK, clock):
+                # A 1.4.0 draft cannot tell us which timezone the saved day belongs to.
+                if draft.get("explicit_day") is None:
+                    return clarify("date_time")
+                if draft["explicit_day"]:
+                    clock = draft["day"] + " " + clock
             text = "move it to " + clock
             turn.state["last_appointment_id"] = draft["id"]
         else:

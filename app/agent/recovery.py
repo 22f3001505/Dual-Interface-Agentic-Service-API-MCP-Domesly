@@ -15,6 +15,9 @@ async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> Non
     lease, change = recovery.lease, recovery.change
     start = monotonic()
     error = "LeaseExpired"
+    if change is None and not lease.write_possible:
+        await lease.interrupted_before_write(error=error, duration_ms=0, recovered=True)
+        return
     if change:
         key = {"operation_id": str(uuid5(lease.id, "mutation"))}
         query = Action("get_operation_status", key)

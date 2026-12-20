@@ -208,6 +208,7 @@ class Lease:
     actor: UUID
     deadline: datetime
     step: int = 0
+    write_possible: bool = False
 
     async def _lock(self, conn: AsyncConnection) -> None:
         # An expired worker must never append steps after recovery or override
@@ -239,6 +240,8 @@ class Lease:
                 .where(conversations.c.id == self.conversation_id)
                 .values(in_flight=change.model_dump(mode="json"))
             )
+        # The runtime cannot send a mutation until this checkpoint returns.
+        self.write_possible = True
 
     async def _append(self, conn: AsyncConnection, event: Data) -> None:
         await conn.execute(
@@ -250,6 +253,18 @@ class Lease:
             await self._lock(conn)
             await self._append(conn, event)
         self.step += 1
+
+    async def interrupted_before_write(
+        self, *, error: str, duration_ms: int, recovered: bool = False
+    ) -> Data:
+        reason = "timed out" if error == "planning_timeout" else "was interrupted"
+        return await self.finish(
+            f"The request {reason} before any change was submitted. Please try again.",
+            {},
+            error=error,
+            duration_ms=duration_ms,
+            recovered=recovered,
+        )
 
     async def finish(
         self,
@@ -269,7 +284,9 @@ class Lease:
         summary = (
             "Reply persisted" if status == "completed" else "Turn interrupted. Check operation."
         )
-        if recovered and status == "completed":
+        if recovered and not self.write_possible:
+            summary = "Recovered interrupted turn before any change was submitted"
+        elif recovered and status == "completed":
             summary = "Recovered verified operation and saved reply"
         terminal: Data = dict(
             tool="agent",
@@ -280,7 +297,9 @@ class Lease:
         if error:
             terminal["error"] = error
         if recovered:
-            terminal.update(recovered=True, operation_id=str(uuid5(self.id, "mutation")))
+            terminal["recovered"] = True
+            if self.write_possible:
+                terminal["operation_id"] = str(uuid5(self.id, "mutation"))
 
         async with transaction("agent", self.actor) as conn:
             await self._lock(conn)
@@ -325,8 +344,21 @@ async def _reclaim(conn: AsyncConnection, row: Data, now: datetime) -> Recovery:
     await conn.execute(
         update(conversations).where(conversations.c.id == row["id"]).values(lease_until=deadline)
     )
-    lease = Lease(prior, row["id"], row["timezone"], {}, [], row["actor_id"], deadline, step or 0)
-    return Recovery(lease, Change.model_validate(row["in_flight"]) if row["in_flight"] else None)
+    # Only a fenced, explicitly empty checkpoint proves no write could have left.
+    # NULL on a running legacy turn lacks that guarantee.
+    checkpoint = row["in_flight"]
+    lease = Lease(
+        prior,
+        row["id"],
+        row["timezone"],
+        {},
+        [],
+        row["actor_id"],
+        deadline,
+        step or 0,
+        write_possible=checkpoint != {},
+    )
+    return Recovery(lease, Change.model_validate(checkpoint) if checkpoint else None)
 
 
 async def reserve(
@@ -389,6 +421,7 @@ async def reserve(
         await conn.execute(
             update(conversations)
             .where(c.id == cid)
-            .values(active_turn=tid, lease_until=deadline, expires_at=now + TTL)
+            # {} means planning, a validated Change means staged, and finish clears to NULL.
+            .values(active_turn=tid, lease_until=deadline, expires_at=now + TTL, in_flight={})
         )
         return Lease(tid, cid, row["timezone"], state.as_data(), history, actor, deadline)

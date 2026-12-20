@@ -57,6 +57,129 @@ def audit(tool: str) -> scheduling.Audit:
     return scheduling.Audit(tool, uuid4(), uuid4(), uuid4(), None, "mcp")
 
 
+def meeting_at(owner: UUID, start: datetime) -> s.Appointment:
+    return s.Appointment(
+        id=uuid4(),
+        organizer_id=owner,
+        title="Review",
+        start_at=start,
+        end_at=start + timedelta(minutes=30),
+        timezone="UTC",
+        status="scheduled",
+        members=[s.Member(id=owner, name="Alice", role="organizer")],
+        version=1,
+    )
+
+
+@pytest.mark.parametrize(
+    "tool,expires,code",
+    [
+        ("book_appointment", "proposed", "validation"),
+        ("reschedule_appointment", "proposed", "validation"),
+        ("reschedule_appointment", "original", "invalid_state"),
+        ("cancel_appointment", "original", "invalid_state"),
+        ("add_meeting_member", "original", "invalid_state"),
+        ("update_meeting_member", "original", "invalid_state"),
+        ("remove_meeting_member", "original", "invalid_state"),
+    ],
+)
+async def test_start_reached_while_writing_rolls_back(
+    monkeypatch: pytest.MonkeyPatch, tool: str, expires: str, code: str
+) -> None:
+    owner = uuid4()
+    deadline = datetime(2030, 1, 1, tzinfo=UTC)
+    later = deadline + timedelta(hours=2)
+    clock = MagicMock()
+    clock.now.return_value = deadline - timedelta(seconds=1)
+    monkeypatch.setattr(scheduling, "datetime", clock)
+
+    original = meeting_at(owner, deadline if expires == "original" else later)
+    proposed = original.model_copy(update={"version": 2})
+    args: dict[str, object] = {"operation_id": uuid4()}
+    if tool == "book_appointment":
+        proposed = meeting_at(owner, deadline)
+        args["title"] = proposed.title
+    else:
+        args["appointment_id"] = original.id
+    if tool == "reschedule_appointment":
+        proposed.start_at = deadline if expires == "proposed" else later
+        proposed.end_at = proposed.start_at + timedelta(minutes=30)
+    if tool in {"book_appointment", "reschedule_appointment"}:
+        args.update(proposed.model_dump(include={"start_at", "end_at", "timezone"}))
+    elif tool == "cancel_appointment":
+        proposed.status = "cancelled"
+    else:
+        guest = s.Member(id=uuid4(), name="Sam", role="required")
+        args["user_id"] = guest.id
+        if tool != "add_meeting_member":
+            original.members = [*original.members, guest]
+        if tool == "update_meeting_member":
+            args["role"] = "optional"
+            guest = guest.model_copy(update={"role": "optional"})
+        if tool != "remove_meeting_member":
+            proposed.members = [*proposed.members, guest]
+
+    repo = AsyncMock(spec=repository)
+    repo.claim.return_value = repo.known_users.return_value = True
+    repo.get_appointment.side_effect = (
+        [proposed] if tool == "book_appointment" else [original, proposed]
+    )
+    monkeypatch.setattr(scheduling, "repo", repo)
+    committed = []
+
+    @asynccontextmanager
+    async def transaction(role: str, actor: UUID) -> AsyncIterator[AsyncMock]:
+        assert role == "writer" and actor == owner
+        conn = AsyncMock()
+
+        # Simulate even the last write waiting on a lock until the exact start.
+        async def write(statement) -> None:
+            clock.now.return_value = deadline
+
+        conn.execute.side_effect = write
+        yield conn
+        # Only a successful transaction reaches this point.
+        committed.append(conn.execute.await_args.args[0].compile().params)
+
+    monkeypatch.setattr(scheduling, "transaction", transaction)
+    result = await scheduling.execute(
+        tool,
+        args,
+        actor_id=owner,
+        request_id=uuid4(),
+        correlation_id=uuid4(),
+        conversation_id=None,
+        source="mcp",
+    )
+    repo.complete.assert_awaited_once()
+    assert not result.ok and result.error and result.error.code == code
+    assert len(committed) == 1 and committed[0]["status"] == "rejected"
+    assert committed[0]["version"] is None and committed[0]["changes"] == {}
+
+
+async def test_committed_booking_replays_after_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    request = audit("book_appointment")
+    meeting = meeting_at(request.actor_id, datetime(2000, 1, 1, tzinfo=UTC))
+    args = s.Book(
+        operation_id=uuid4(),
+        title=meeting.title,
+        timezone=meeting.timezone,
+        start_at=meeting.start_at,
+        end_at=meeting.end_at,
+    )
+    repo = AsyncMock(spec=repository)
+    repo.claim.return_value = False
+    repo.operation.return_value = {
+        "fingerprint": scheduling._fingerprint(request.tool, args),
+        "result": meeting.model_dump(mode="json"),
+    }
+    monkeypatch.setattr(scheduling, "repo", repo)
+    conn = AsyncMock()
+    assert await scheduling._mutate(conn, request, args) == meeting
+    repo.book.assert_not_awaited()
+    assert conn.execute.await_args.args[0].compile().params["status"] == "replayed"
+
+
 async def test_maximum_calendar_page_uses_two_bounded_queries() -> None:
     owner = uuid4()
     participants = [uuid4() for _ in range(s.MAX_GUESTS)] + [owner]

@@ -17,6 +17,7 @@ from app.agent.demo import DemoProvider
 from app.agent.providers import QUESTIONS, Action, LiveProvider, Turn
 from app.agent.replies import ERRORS
 from app.agent.runtime import MAX_STEPS, Agent
+from app.agent.state import ConversationState
 from app.schemas import INPUTS
 
 ACTOR = uuid4()
@@ -201,6 +202,46 @@ async def test_offline_move_preserves_duration():
     assert move.name == "reschedule_appointment"
     assert move.arguments["start_at"] == "2030-05-07T11:00:00+05:30"
     assert move.arguments["end_at"] == "2030-05-07T11:30:00+05:30"
+
+
+@pytest.mark.parametrize(
+    "prompt, reply, expected",
+    [
+        ("Move it to tomorrow at 11 AM", None, "2030-05-06T22:30:00-07:00"),
+        ("Move it to 2030-05-07 at 11 AM", None, "2030-05-06T22:30:00-07:00"),
+        ("Move it to tomorrow", "11 AM", "2030-05-06T22:30:00-07:00"),
+        ("Move it to tomorrow at 11", "AM", "2030-05-06T22:30:00-07:00"),
+        ("Move it to 11 AM", None, "2030-05-10T11:00:00-07:00"),
+        ("Move it to 11", "AM", "2030-05-10T11:00:00-07:00"),
+    ],
+)
+async def test_move_between_conversation_and_meeting_zones(prompt, reply, expected):
+    from app.agent.state import ConversationState
+
+    meeting = {
+        **MEETING,
+        "timezone": "America/Los_Angeles",
+        "start_at": "2030-05-10T10:00:00-07:00",
+        "end_at": "2030-05-10T10:45:00-07:00",
+    }
+    # 09:00 on May 6 in Kolkata is still May 5 in Los Angeles.
+    request = turn(prompt, REFERENCE)
+    if reply:
+        # A later reply crossing midnight must preserve the requested date.
+        before_midnight = NOW.replace(hour=23, minute=59)
+        request.now = before_midnight
+        await Stub(ok(meeting)).agent().execute(request)
+        saved = ConversationState.model_validate(request.state).as_data()
+        request = turn(reply, saved)
+        request.now = before_midnight + timedelta(minutes=2)
+    client = Stub(ok(meeting), error("conflict"))
+    await client.agent().execute(request)
+    move = client.calls[-1]
+    assert move.name == "reschedule_appointment"
+    assert move.arguments["timezone"] == meeting["timezone"]
+    assert move.arguments["start_at"] == expected
+    end = datetime.fromisoformat(expected) + timedelta(minutes=45)
+    assert move.arguments["end_at"] == end.isoformat()
 
 
 async def test_unavailable_slot_terminates_before_mutation():
@@ -541,6 +582,11 @@ async def test_booking_draft_survives_separate_date_and_time_without_history():
     [
         ("Schedule a 30-minute call with Rahul tomorrow at 10 AM.", "Meeting"),
         ("Book a meeting titled Roadmap with Rahul tomorrow at 10 AM.", "Roadmap"),
+        ("Book a meeting titled Product Review with Rahul tomorrow at 10 AM.", "Product Review"),
+        (
+            'Book a call titled "Invite Priya: Planning" with Rahul tomorrow at 10 AM.',
+            "Invite Priya: Planning",
+        ),
         (
             'Could you book a call titled "Go To Market" with Rahul tomorrow at ten AM?',
             "Go To Market",
@@ -586,6 +632,12 @@ async def test_live_accepts_noncanonical_uuid_in_tool_arguments():
         "Book a meeting titled Roadmap with Rahul and Priya and Bob tomorrow at 10 AM",
         "Book a call titled Review with Rahul & Priya tomorrow at 10 AM",
         "Book a call titled Review for 45 minutes tomorrow at 10 AM",
+        "Book a meeting titled Roadmap with: Rahul, Priya tomorrow at 10 AM",
+        "Book a meeting titled Roadmap,with Rahul tomorrow at 10 AM",
+        "Book a meeting titled Roadmap w/ Rahul tomorrow at 10 AM",
+        "Book a meeting titled Planning invite Rahul on 2032-09-12 at 10 AM",
+        "Book a meeting titled Planning inviting Ben tomorrow at 10 AM",
+        "Book a meeting titled Roadmap Rahul tomorrow at 10 AM",
     ],
 )
 async def test_unsupported_clauses_cannot_be_swallowed_by_the_title(prompt):
@@ -634,6 +686,38 @@ async def test_move_clarification_rechecks_original_target(prompt, reply, topic)
     ]
     assert client.calls[-1].arguments["expected_version"] == MEETING["version"]
     assert followup.state == REFERENCE
+
+
+@pytest.mark.parametrize("reply", ["11 AM", "AM"])
+async def test_legacy_move_draft_requires_a_complete_local_date_and_time(reply):
+    legacy = ConversationState.model_validate(
+        {
+            "clarification": "clock_period",
+            "move_draft": {
+                "id": MEETING["id"],
+                "version": MEETING["version"],
+                "day": "2030-05-09",
+                "hour": "11",
+                "expires": NOW.timestamp() + 300,
+            },
+        }
+    )
+    moved = {
+        **MEETING,
+        "version": 5,
+        "start_at": "2030-05-09T11:00:00+05:30",
+        "end_at": "2030-05-09T11:30:00+05:30",
+    }
+    client = Stub(ok(MEETING), ok(moved))
+    request = turn(reply, legacy.as_data())
+    assert await client.agent().execute(request) == QUESTIONS["date_time"]
+    assert not client.calls
+    complete = turn(
+        "2030-05-09 at 11 AM", ConversationState.model_validate(request.state).as_data()
+    )
+    assert "Meeting rescheduled" in await client.agent().execute(complete)
+    assert client.calls[-1].arguments["start_at"] == moved["start_at"]
+    assert client.calls[-1].arguments["expected_version"] == MEETING["version"]
 
 
 @pytest.mark.parametrize("scenario", ["expired", "changed", "unrelated", "unavailable"])
@@ -1188,3 +1272,48 @@ async def test_stalled_provider_attempts_are_bounded_before_tool_execution(monke
     assert planner.choose.await_count == 2
     assert sum(e["status"] == "retry" for e in client.events) == 1
     client.call.assert_not_awaited()
+
+
+async def test_reading_another_meetings_history_replaces_focus_before_cancellation():
+    other = {**MEETING, "id": str(uuid4())}
+    client = Stub(ok({"events": []}), ok(other))
+    ref = {"appointment_id": other["id"]}
+    request = turn(f"Show the history of {other['id']}", REFERENCE)
+    history = Script(Action("appointment_history", ref), Action("answer"))
+    reply = await client.agent(history).execute(request)
+    assert other["id"] in reply and request.state == {"last_appointment_id": other["id"]}
+    follow = turn("Cancel it.", request.state)
+    preview = await client.agent().execute(follow)
+    assert other["id"] in preview and MEETING["id"] not in preview
+    assert client.calls == [Action("appointment_history", ref), Action("get_appointment", ref)]
+    assert follow.state["pending_action"]["arguments"]["appointment_id"] == other["id"]
+
+
+@pytest.mark.parametrize("names", ["Rahul and Bob", "Bob, Rahul"])
+async def test_correcting_a_single_unknown_guest_preserves_the_other_guest(names):
+    priya = {"id": str(uuid4()), "name": "Priya", "timezone": ZONE}
+    known = ok({"users": [RAHUL]})
+    replacement = ok({"users": [priya]})
+    lookups = [known, replacement] if names.startswith("Rahul") else [replacement, known]
+    before = [known] if names.startswith("Rahul") else []
+    client = Stub(*before, ok({"users": []}), *lookups, ok({"available": False}))
+    first = turn(f"Book a meeting with {names} tomorrow at 10 AM for 45 minutes.")
+    assert await client.agent().execute(first) == QUESTIONS["member"]
+    corrected = turn("Priya", first.state)
+    reply = await client.agent().execute(corrected)
+    assert "unavailable" in reply and "Rahul" in reply and "Priya" in reply
+    check = client.calls[-1]
+    assert check.name == "check_availability"
+    assert set(check.arguments["member_ids"]) == {RAHUL["id"], priya["id"]}
+    assert check.arguments["end_at"] == "2030-05-07T10:45:00+05:30"
+
+
+@pytest.mark.parametrize("names,reply", [("Bob and Max", "Priya"), ("Rahul and Max", "Rahul")])
+async def test_unclear_correction_never_drops_a_participant(names, reply):
+    client = Stub()
+    state = {
+        "booking_draft": f"Book a meeting with {names} tomorrow at 10 AM",
+        "clarification": "member",
+    }
+    assert await client.agent().execute(turn(reply, state)) == QUESTIONS["intent"]
+    assert not client.calls
