@@ -19,3 +19,15 @@ The scope follows Problem Statement 2.1 and the [shared project plan](https://ch
 Additional 1.3 checks cover [duplicate fields and readiness deadlines](../tests/test_boundary.py), [bounded model responses](../tests/test_provider_limits.py), [maximum calendar pages and DST transitions](../tests/test_domain_quality.py), [version consistency](../tests/test_interfaces.py) and [load harness accounting](../tests/test_load_metrics.py). The [1.4 release notes](RELEASE_1_4.md) link the newer approval, recovery, readiness, intent and performance checks. The [engineering review](SCORECARD.md) separates remaining risks from passing tests.
 
 The automated provider contract test substitutes model responses and exercises real MCP, authentication and PostgreSQL. The separate smoke uses a real local Ollama model through the live adapter. The [1.4.1 report](REVIEW_1_4_1.md) covers queued writes, guest corrections and turn deadlines. The [1.4.2 report](REVIEW_1_4_2.md) covers [cross-interface edits](../tests/test_focus_version.py), [date clarifications](../tests/test_move_resume.py), [catalog probes](../tests/test_catalog_readiness.py) and [history performance](../scripts/history_check.py).
+
+## 1.4.3 verification
+
+| Requirement | Implementation | Verification |
+|---|---|---|
+| Multi-turn edits and booking context | [Intent parsing](../app/agent/intent.py), [tool policy](../app/agent/policy.py) and [explicit time ranges](../app/agent/windows.py) | [Agent regressions](../tests/test_runtime.py), [timestamp and budget tests](../tests/test_explicit_window.py) and [live contract](../tests/test_live_contract.py) |
+| Recovery after worker failure | [Renewable lease](../app/agent/memory.py) and [reconciliation](../app/agent/recovery.py) | [PostgreSQL lease scenario](../tests/lease_scenario.py) and [turn failures](../tests/test_turn_failures.py) |
+| Preserve audit outcomes during writer outage | [Local queue and replay](../app/audit_queue.py) | [Storage tests](../tests/test_audit_queue.py) and [API container replacement](../scripts/recovery.py) |
+| Role isolation, deployment and quotas | [Request budgets](../app/quota.py) and [migration](../migrations/versions/0006_shared_budgets.py) | [Database grants](../tests/test_database.py), [local fallback](../tests/test_quota.py) and [replica benchmark](../scripts/replica_check.py) |
+| Operator retention without duplicate execution | [Preview and apply](../scripts/retention.py) | [REST, MCP and snapshot expiry tests](../tests/test_retention.py) |
+
+See the [1.4.3 review](REVIEW_1_4_3.md) for commands, results and limitations.

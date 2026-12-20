@@ -115,8 +115,9 @@ REST returns the resource directly. Booking returns HTTP 201. All other successf
 | 404 | Missing or inaccessible resource |
 | 405 | Unsupported method. The `Allow` header lists the available methods. |
 | 409 | Calendar overlap, stale version, invalid state or reused key with different arguments |
+| 410 | `operation_expired` on replay or status lookup after operator redaction. The key remains reserved. Check the calendar before making another change. |
 | 413 / 422 | Body larger than 64 KiB or invalid input |
-| 429 | Per-actor rate limit reached |
+| 429 | Per-actor rate limit reached across replicas of the same service |
 | 503 | Dependency failure or unverified outcome. Reconcile the operation ID before retrying. |
 
 MCP tool responses include both JSON text and `structuredContent`. A successful availability check might return `{"ok":true,"data":{"available":false},"error":null}`. Domain errors set `isError` and return `{"ok":false,"data":{},"error":{"code":"validation","message":"Invalid arguments. Check the tool schema."}}`. Authentication failures occur at the HTTP boundary before discovery or tool execution.

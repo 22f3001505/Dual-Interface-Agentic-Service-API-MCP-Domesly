@@ -18,6 +18,8 @@ flowchart TB
   S --> W[Authorized mutations and audit inserts]
   R -->|reader| P[(Schedules and audit)]
   W -->|writer| P
+  W -. read or rejection audit failed .-> Q[Volume-backed SQLite queue per service]
+  Q -. retry by event ID .-> P
   subgraph PG[PostgreSQL 17 · private storage network]
     M
     P
@@ -28,7 +30,7 @@ flowchart TB
 
 ## Persistent model
 
-See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py), [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py) and [appointment history](../migrations/versions/0005_appointment_history.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
+See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py), [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py), [appointment history](../migrations/versions/0005_appointment_history.py) and [shared quotas and retention indexes](../migrations/versions/0006_shared_budgets.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
 
 ```mermaid
 erDiagram
@@ -38,6 +40,12 @@ erDiagram
     APPOINTMENT_MEMBERS ||--o| PARTICIPANT_SLOTS : reserves
     APPOINTMENTS ||--o{ PARTICIPANT_SLOTS : sets_times
     USERS ||--o{ OPERATIONS : owns
+    USERS ||--o{ REQUEST_BUDGETS : consumes
+    REQUEST_BUDGETS {
+        uuid actor_id PK,FK
+        string service PK
+        array hits
+    }
     APPOINTMENTS |o..o{ AUDIT_EVENTS : relates_to
     USERS ||..o{ CONVERSATIONS : owns
     CONVERSATIONS ||--o{ TURNS : contains
@@ -151,7 +159,7 @@ sequenceDiagram
     A-->>U: Verified outcome
 ```
 
-A planner never holds a database connection while waiting for an external tool or model. A 90-second lease serializes turns within one conversation. The next message after expiry fences the old worker with a new deadline.
+A planner never holds a database connection while waiting for an external tool or model. A 15-second lease serializes turns within one conversation. A background task uses a short transaction every five seconds to renew it within the turn budget. Renewal, checkpoints and finish operations are serialized for the current lease. The next message after expiry fences the old worker with a new deadline.
 
 The agent sets `in_flight` to an empty JSON object on reservation. An interrupted worker that leaves this marker could not have submitted a change. Before the first write, the agent replaces the marker with a validated change. Recovery performs a read-only MCP operation lookup for that change and restores verified results. Unverifiable outcomes end as `unknown` with no pending action. Finalization clears the checkpoint to SQL `NULL`. A running legacy turn with SQL `NULL` lacks evidence of what was submitted, so it also ends as `unknown`. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
 
@@ -180,7 +188,9 @@ An HTTP caller receives `X-Request-ID` and `X-Correlation-ID`. The agent forward
 
 ## Async work and resource ownership
 
-Compose runs one Uvicorn process per adapter. The HTTP concurrency ceilings are 100 each for REST and MCP and 50 for the agent. Concurrent requests use asynchronous I/O on the process event loop. The application has no per-request worker thread or global conversation lock. Per-actor rate checks complete synchronously before the next await. PostgreSQL constraints, row locks and leases arbitrate work across tasks and processes.
+Compose runs one Uvicorn process per adapter. The HTTP concurrency ceilings are 100 each for REST and MCP and 50 for the agent. Concurrent requests use asynchronous I/O on the process event loop. The application has no per-request worker thread or global conversation lock. An asynchronous PostgreSQL upsert enforces the per-actor limit across replicas. Each actor and service has at most one bounded row. When admission storage is unavailable the process applies its local window and logs the fallback. Audit queue file operations run off the event loop. PostgreSQL constraints, row locks and leases arbitrate work across tasks and processes.
+
+Each of the two API and two MCP processes in the replica test is limited to five reader and five writer connections. The combined maximum of 20 per role leaves four slots under each database role limit. Two agents can use up to 16 connections in total on the agent role. Recalculate the limits before adding workers.
 
 An agent maintenance task sweeps expired sessions hourly in small, actor-scoped batches. Each database operation owns a short transaction from a role-specific pool. A page of appointments uses one bounded select plus a single batched membership query when there are results. The history path reads only the visible version before fetching events. It skips membership hydration. The agent releases its transaction before network calls, reuses the MCP session within a turn and uses a separate HTTP client for live planning. A fault can trigger a fresh MCP connection to reconcile a write. Compose gives services 100 seconds to stop. The agent has a 90-second graceful shutdown budget around a 60-second planning limit. Shutdown disposes the database engines.
 

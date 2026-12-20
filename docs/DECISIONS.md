@@ -36,7 +36,7 @@ A short-lived Ed25519 token ties each request to a registered synthetic user. On
 
 ## 7 · Keep reads available during an audit-writer failure
 
-The reader completes its own scoped PostgreSQL transaction. Successful reads try to persist an audit record in a separate transaction with a 500 ms budget. On error or timeout the service returns the verified read result and emits an `audit_unavailable` event with the request ID. This accepts gaps in the durable read audit during an incident. Scheduling writes still commit with their audit records in the same transaction.
+The reader completes its own scoped PostgreSQL transaction. Successful reads try to persist an audit record in a separate transaction with a 500 ms budget. On error or timeout the service attempts a volume-backed queue insert under a separate one-second deadline. It returns the original result and logs the fallback outcome. Recovery deduplicates on the same event UUID. Loss is still possible before either store commits, or when both are unavailable. Scheduling writes still commit with their audit records in the same transaction.
 
 ## 8 · Reuse MCP transport within each turn
 
@@ -89,3 +89,17 @@ The appointment history query requests the newest committed changes and excludes
 ## 19 · Bound live readiness traffic
 
 Concurrent readiness probes can share one model catalog request and reuse a successful match for 60 seconds per agent process. A changed model, credential, endpoint or inference setting invalidates the previous result. A failure is eligible for retry on the next probe. An outage immediately after success may take up to a minute to become visible on the readiness endpoint. The separate live smoke measures actual inference.
+
+## 20 · Separate preview inputs from the scheduling contract
+
+The live planner can supply guest names in one response. The adapter converts them to MCP directory calls. The policy layer compares verified IDs against the request before any preview. A successful availability check for all resolved guests can bind its exact window and roster for the next proposal. The model can then supply just a title. All scheduling arguments still pass through discovery, schema validation and authorization. A model can still misunderstand unfamiliar phrasing, so live writes require explicit approval.
+
+## 21 · Renew short leases while a turn is active
+
+The agent renews ownership every five seconds using a 15-second database deadline. Renewal, logging and checkpointing share a per-turn lock. Each checks ownership in a short transaction using the database clock after taking the row lock. The extra database traffic reduces the wait for recovery when a worker dies. A pause lasting beyond the deadline can interrupt a healthy worker. After expiry, the next message recovers the existing operation without submitting a second write.
+
+## 22 · Bound shared state and retain replay keys
+
+Replicas reserve one request at a time in an actor-scoped row using a PostgreSQL conflict update. The row keeps only the last 60 or 600 timestamps according to the service. Admission adds one transaction to authenticated requests. A database outage temporarily leaves processes with local enforcement. This preserves service during a writer outage while weakening aggregate limits.
+
+Retention uses bounded operator-selected batches. Expiring only the result preserves the evidence needed to reject a second execution with the same operation key. Application roles cannot prune history. A successful dry run gives an upper bound for one batch at that moment. The apply step selects eligible rows again and skips locks.

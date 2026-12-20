@@ -15,7 +15,7 @@ The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM
 
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
-The [1.4.2 review](docs/REVIEW_1_4_2.md) covers the latest fixes, measurements and limits. For an existing installation, see [upgrading from 1.4.1](docs/REVIEW_1_4_2.md#upgrade). The [engineering review](docs/SCORECARD.md) discusses design tradeoffs.
+The [1.4.3 review](docs/REVIEW_1_4_3.md) covers the latest fixes, measurements and limits. For an existing installation, see [the upgrade procedure](docs/REVIEW_1_4_3.md#upgrade). The [engineering review](docs/SCORECARD.md) discusses design tradeoffs.
 
 ## Connect
 
@@ -77,6 +77,8 @@ scripts/check.sh
 
 ### Measure release performance
 
+Run `scripts/check.sh --benchmark-replicas` for a three-minute test with two processes each of REST, MCP and the demo agent on ephemeral loopback ports. This mode needs Docker Compose 2.24.4 or later for the test override. It checks one shared rate limit, races the same operation over two independent MCP sessions, and switches agent replicas between messages. The generator submits four booking races and one two-turn conversation every second. `DOMESLY_LOAD_SECONDS` controls the run length.
+
 Run `scripts/check.sh --benchmark-history` to time a single appointment with one committed change and 100,000 prior reads. This creates a temporary stack, verifies every response and removes its own database when finished.
 
 Run `scripts/check.sh --benchmark` or `make benchmark` for a 180-second test in fresh containers without coverage tracing. It seeds 10,000 four-person appointments and compares first, deep-offset, cursor, overlap and MCP pages. Every two seconds, four pairs of organizers race to book shared guests while two people independently list their populated calendars and ask who is attending. The harness checks actual HTTP results against PostgreSQL audit and turn counts. It reports latency, throughput, concurrency, quota waits, CPU and memory. Missing Docker samples are reported as unavailable.
@@ -95,6 +97,8 @@ This is a local assessment deployment for a closed four-person directory. Option
 - [Design decisions and trade-offs](docs/DECISIONS.md)
 - [Security controls and residual risks](docs/SECURITY.md)
 - [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
+- [1.4.3 verification and migration](docs/REVIEW_1_4_3.md)
+- [Operator retention procedure](docs/SECURITY.md#operator-retention)
 - [1.4.2 verification and migration](docs/REVIEW_1_4_2.md)
 - [1.4.1 verification and regressions](docs/REVIEW_1_4_1.md)
 - [1.4.0 test report](docs/TEST_REPORT.md)
