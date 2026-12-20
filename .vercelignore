@@ -14,3 +14,5 @@ tests
 migrations
 scripts
 docs
+events.db
+events.db-*

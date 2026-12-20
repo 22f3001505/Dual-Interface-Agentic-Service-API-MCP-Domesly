@@ -1,10 +1,11 @@
-# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.4
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.5.0
 
 ## Submission checklist
 
 - [x] [Public repository](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly) with [setup and upgrade instructions](README.md)
 - [x] [Docker Compose](docker-compose.yml) for PostgreSQL, migrations, REST, MCP and the agent, with an [environment template](.env.example)
 - [x] [End-to-end evaluator](scripts/evaluate.py), [restart demo](docs/DEMO_GUIDE.md), [database checks](tests/test_database.py) and [failure recovery](scripts/recovery.py)
+- [x] [Partner integration and mock setup](docs/INTEGRATIONS.md), [integration tests](tests/test_calendar_integration.py) and [live simulation](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/demo/integrations)
 - [x] Public [REST](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs), [MCP](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) and [agent](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) on Vercel with Neon PostgreSQL. See [access instructions](docs/HOSTED.md) for authentication.
 
 [Requirements and evidence](docs/REQUIREMENTS_MATRIX.md) · [Test report](docs/TEST_REPORT.md) · [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml)

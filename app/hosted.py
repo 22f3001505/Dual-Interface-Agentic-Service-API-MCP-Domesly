@@ -16,7 +16,9 @@ from app import PROJECT_TITLE, __version__, api, mcp_server
 from app.agent import main as agent
 from app.agent import memory
 from app.agent.client import local_mcp
+from app.integrations.demo import run_demo
 
+_demo_lock = asyncio.Lock()
 _HOST_KEYS = ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL")
 
 
@@ -69,11 +71,26 @@ async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
                 "version": __version__,
                 "api": "/api/v1",
                 "api_docs": "/docs",
+                "integration_demo": "/demo/integrations",
                 "agent": "/agent/api/v1",
                 "agent_docs": "/agent/docs",
                 "mcp": "/mcp",
                 "readiness": ["/health/ready", "/agent/health/ready", "/mcp/health/ready"],
             }
+        )(scope, receive, send)
+        return
+
+    if path == "/demo/integrations" and scope["method"] in {"GET", "HEAD"}:
+        # A fixed scenario only. No caller-supplied input, credentials or external calls.
+        if _demo_lock.locked():
+            await JSONResponse({"error": "Demo busy"}, 429, headers={"Retry-After": "1"})(
+                scope, receive, send
+            )
+            return
+        async with _demo_lock:
+            result = await run_demo()
+        await JSONResponse(
+            result, 200 if result["verified"] else 503, headers={"Cache-Control": "no-store"}
         )(scope, receive, send)
         return
 

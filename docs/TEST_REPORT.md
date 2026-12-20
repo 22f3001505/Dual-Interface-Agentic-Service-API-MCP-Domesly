@@ -1,6 +1,6 @@
 # Verification report
 
-[GitHub Actions for `5d055d7`](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/runs/50649842294) passed **597 tests** with **96.98% application statement coverage**. Ruff, formatting, strict mypy and the dependency audit passed in the same run. See the [workflow](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml) for subsequent runs.
+The 1.5.0 disposable Compose run passed **639 tests** with **97.23% application statement coverage**. The run included 42 tests for the [calendar integration](INTEGRATIONS.md). Ruff, formatting and strict mypy passed. See [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml) for independent CI results.
 
 ## End-to-end checks
 
@@ -8,6 +8,7 @@
 |---|---|
 | [Scheduling and retries](../scripts/evaluate.py) | The client discovered 13 MCP tools, checked a missing record, booked via MCP and replayed the operation over REST. Reusing the key with different input returned HTTP 409 and left the booking unchanged. |
 | [Agent and history](../scripts/evaluate.py) | The agent inspected the booking, resolved “it” and requested approval. After confirmation, history contained one booking and one cancellation. |
+| [Calendar relay](../tests/test_calendar_integration.py) | The evaluator signed a notification from the synthetic cancellation. The mock partner returned 401, 429 and two 503 responses. After a queue restart and manual retry, the same event ID reached the partner once. |
 | [Restart](../scripts/demo.py) | The agent retrieved the roster after restart. REST verified the cancelled appointment at version 4. |
 | [Outage recovery](../scripts/recovery.py) | A directory read succeeded during the writer outage. A write returned 503. Deferred audits survived API replacement. After MCP and PostgreSQL restarts, retry and cancellation each committed once. |
 

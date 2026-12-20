@@ -14,6 +14,8 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from app import PROJECT_TITLE
+from app.integrations.demo import run_demo
+from app.integrations.webhook import CalendarEvent
 
 LOCAL = tuple(f"http://127.0.0.1:{port}" for port in (8000, 8001, 8002))
 
@@ -174,6 +176,15 @@ async def exercise(http: httpx.AsyncClient, session: ClientSession, api: str, ag
             "Unexpected committed history.",
         )
         print("PASS  PostgreSQL-backed history returned exactly one booking and one cancellation.")
+        event = CalendarEvent(
+            event_id=uuid4(),
+            appointment_id=UUID(appointment),
+            tool=history[0]["tool"],
+            version=history[0]["version"],
+        )
+        report = await run_demo(event)
+        check(report["verified"], "Calendar partner simulation failed.")
+        print("PASS  Signed webhook, partner 401 refresh, 429 backoff and DLQ redrive verified.")
     finally:
         if not cancelled:
             # Only clean up an unchanged synthetic booking, even after an agent failure.

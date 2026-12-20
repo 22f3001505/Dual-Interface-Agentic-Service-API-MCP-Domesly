@@ -8,6 +8,8 @@ The [public service index](https://dual-interface-agentic-service-api-mcp-domesl
 | MCP | [Streamable HTTP](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) | [MCP readiness](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp/health/ready) |
 | Agent | [Swagger UI](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) · [OpenAPI](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/openapi.json) | [Agent readiness](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/health/ready) |
 
+The [integration demo](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/demo/integrations) runs a synthetic signed event through an isolated mock partner. It requires no credentials. See the [integration guide](INTEGRATIONS.md) for the local relay.
+
 ## For reviewers
 
 The service index, specifications and probes are public. Scheduling requests and the MCP handshake need a one-hour bearer token from the deployment operator. Opening `/mcp` in a browser without credentials should return HTTP 401. Use an MCP client with Streamable HTTP and the `Authorization: Bearer <token>` header. In Swagger, select **Authorize** and paste just the token. A local Compose token uses a different signing key.

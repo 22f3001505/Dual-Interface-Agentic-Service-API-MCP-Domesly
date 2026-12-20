@@ -6,6 +6,8 @@ The service schedules appointments through a REST API, a Model Context Protocol 
 
 [REST API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs) · [MCP endpoint](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) · [Agent API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) · [Service index](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/) · [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml)
 
+**[Run the calendar integration demo](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/demo/integrations)** without credentials. It simulates a signed webhook, token refresh, HTTP 429 and recovery from a dead-letter queue. Look for `"verified": true` and one delivered event. The [integration guide](docs/INTEGRATIONS.md) includes the test command and two-server setup.
+
 The Vercel deployment uses Neon PostgreSQL and the demo planner. Documentation and health checks are public. Business calls and the Streamable HTTP MCP endpoint require a one-hour bearer token. An unauthenticated browser request to `/mcp` returns 401. See [hosted evaluation and token instructions](docs/HOSTED.md) for the exact commands. For immediate testing with a locally generated token, use the Docker workflow below.
 
 ## Start locally
@@ -82,7 +84,7 @@ The [REST and MCP examples](docs/INTERFACES.md) show how to book over REST and c
 
 Keep your original `.env` and Compose project name. If you used the old default, set `COMPOSE_PROJECT_NAME=domesly` in `.env` before running Compose. Back up PostgreSQL and preserve the database, credential and audit volumes together.
 
-Version 1.4.4 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
+Version 1.5.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
 
 ```sh
 docker compose stop agent api mcp

@@ -17,3 +17,5 @@ htmlcov/
 .env.*
 !.env.example
 .domesly/
+events.db
+events.db-*
