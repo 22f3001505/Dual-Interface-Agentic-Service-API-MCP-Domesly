@@ -73,6 +73,9 @@ class Boundary:
         self.app = app
         self.service = service
         self.requests: dict[UUID, deque[float]] = {}
+        # Only authenticated directory IDs reach this map. Queue competing
+        # updates to the same budget before they can occupy pool connections.
+        self.admissions: dict[UUID, asyncio.Lock] = {}
 
     def throttled(self, actor: UUID, now: float) -> bool:
         recent = self.requests.setdefault(actor, deque())
@@ -117,7 +120,9 @@ class Boundary:
                 state.actor_id, state.token = authenticate(headers)
             except (jwt.InvalidTokenError, ValueError, TypeError):
                 return await reject(401, "unauthorized", "A valid access token is required.")
-            admitted = await quota.admit(self.service, state.actor_id)
+            gate = self.admissions.setdefault(state.actor_id, asyncio.Lock())
+            async with asyncio.timeout(3), gate:
+                admitted = await quota.admit(self.service, state.actor_id)
             local_quota = admitted is None
             # Shadow admissions so losing the shared counter does not grant a
             # fresh local minute. Only PostgreSQL decides when it is reachable.

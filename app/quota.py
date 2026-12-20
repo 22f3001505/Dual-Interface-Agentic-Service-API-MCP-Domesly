@@ -4,6 +4,7 @@ import asyncio
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from app import db
 
@@ -40,5 +41,9 @@ async def admit(service: str, actor: UUID) -> bool | None:
                 ADMIT, {"actor": actor, "service": service, "cap": capacity(service)}
             )
             return result.scalar_one_or_none() is True
-    except (TimeoutError, SQLAlchemyError, OSError):
+    except (TimeoutError, PoolTimeout):
+        # A slow or saturated shared counter may still have charged this
+        # request. Let the HTTP boundary return 503 before dispatch.
+        raise
+    except (SQLAlchemyError, OSError):
         return None
