@@ -1,44 +1,27 @@
-# Local engineering scorecard
+# Engineering review
 
-The four categories carry equal weight. Each row is a 50-point acceptance check. The score counts passed checks, with no partial credit for an unverified row. This is a project-specific rubric for the local assignment. A complete score means the release passed all 20 checks on the documented workload. It does not certify arbitrary language understanding, production capacity or hosted deployment.
+The earlier checklist gave full credit for passing a fixed collection of tests. It missed a wrong-meeting cancellation, incorrect guest selection, partial availability results and a split terminal audit. Its point totals are retired. The sections below describe the evidence for a local assessment and the risks that remain. A passing test count alone cannot establish a perfect rating.
 
-## Checks defined for the 1.3 review
+## Architecture and design
 
-| Area | Check | Acceptance condition |
-|---|---|---|
-| Architecture | Boundaries | REST and MCP share scheduling rules. Importing REST loads neither the agent nor MCP SDK. |
-| Architecture | Concurrency | Independent async transactions, bounded pools, one active turn per conversation and no connection held across model calls. |
-| Architecture | Readiness | Dependency probes overlap, have an overall deadline and return 503 during outages. |
-| Architecture | Storage | Role-specific credentials, transaction-local actor context and database-enforced conflicts and visibility. |
-| Architecture | Delivery | A clean Compose project builds, migrates, reaches readiness and persists state across restarts. |
-| Correctness | Lifecycle | Both interfaces cover booking, lookup, edits, membership, cancellation, history and retry. |
-| Correctness | Ambiguity | All five malformed cancellation cases in this review fail without an edit or a committed operation. |
-| Correctness | Races | Simultaneous REST and MCP contenders yield one winner. Concurrent duplicate keys yield one change. A failed move preserves the old slots. |
-| Correctness | Agent | Demo restart workflow, two live model scenarios, ambiguous guest and time requests, confirmation and response-loss reconciliation pass. |
-| Correctness | Input and access | Date and timezone boundaries, authorization, query guard, read-only role and outage checks pass. |
-| Quality | Static checks | Ruff lint, formatting and strict mypy for app and scripts pass. |
-| Quality | Tests | Full suite passes with at least 95% combined application statement coverage. The verification script enforces the floor. |
-| Quality | Contracts | OpenAPI, MCP and the locked project version agree. Tool fields and output shapes match. |
-| Quality | Documentation | Runnable examples, architecture and trade-offs, evidence, release notes and operational limits match the code. |
-| Quality | Reproduction | Dependency lock and local package audit pass. Extracted source runs isolated tests and validates Compose. Git bundle restores the revision. |
-| Performance | Latency | On the release workload both REST and agent workflows reach p95 below 500 ms and p99 below 1 second. |
-| Performance | Throughput | Four contested slots and one agent workflow per two seconds over 180 seconds. At least 10.5 public requests/s and zero unexpected outcomes. |
-| Performance | CPU | Release workload averages below one CPU core across all four services. Measure the cost of constructing the local tool catalog before and after. |
-| Performance | Memory | Every service stays under 256 MiB of sampled Docker memory use. Report observed ranges and how samples were collected. |
-| Performance | Bounded work | Batched calendar membership reads, bounded pages, bounded provider reply size, capped retries, step and turn budgets, and one MCP initialization on the healthy multi-read path. |
+Both public scheduling interfaces use one transaction and authorization layer. The agent has a separate role and uses authenticated MCP for all appointment work. A late worker cannot overwrite a reclaimed turn. No database connection waits on inference.
 
-The latency, throughput and resource budgets are local engineering targets chosen for this evaluation. They are not customer service-level commitments. Use release images without coverage tracing for latency and resource measurements.
+The hardest boundary is still the gap between a scheduler commit and conversation finalization. Recovery is driven by the next message and can wait out a 90-second lease. During that interval a caller can see a running turn and a committed appointment. A failed lookup leaves an explicit unknown outcome. The coordination mechanism is appropriate for a local service with four registered identities. Larger deployments would need a way to discover and reconcile abandoned work across many accounts.
 
-## Results
+## Technical correctness
 
-| Category | 1.2.0 | 1.3.0 | Evidence for the change |
-|---|---:|---:|---|
-| Architecture and design | 150/250 | 250/250 | [Import boundaries](../tests/test_interfaces.py) and [overlapping probe deadlines](../tests/test_boundary.py) pass. Transaction and lease controls remain in place. |
-| Technical correctness | 100/250 | 250/250 | [All five cancellation cases](../tests/test_rest.py), [guest and move clarifications](../tests/test_runtime.py), and [timezone boundaries](../tests/test_domain_quality.py) pass. |
-| Code quality and style | 150/250 | 250/250 | Strict mypy found five errors in 1.2. The release passes strict checking and [enforces the coverage floor](../scripts/check.sh). |
-| Performance and efficiency | 200/250 | 250/250 | Both builds meet the local latency, throughput, CPU and memory targets. The release adds [bounded provider reads](../tests/test_provider_limits.py). |
-| **Total** | **600/1,000** | **1,000/1,000** | **Passed checks rose from 12 to 20.** |
+The strongest evidence is the test that denies the agent permission to finalize a real booked meeting. On retry after lease expiry, a read-only operation lookup restores the result and the database shows exactly one write. The two-tab test independently checks both appointments after replay. Other tests verify guest identity, a busy participant omitted by a planner, stale versions, transaction rollback and concurrent booking.
 
-The baseline uses the same four-category checklist, including its stricter requirements for request ambiguity, provider limits and automated coverage enforcement. A failed subcondition costs the entire 50-point row. The earlier 98/100 used a different feature-weighted rubric. These numbers are internal acceptance scores, not independent employer ratings.
+A small model still chooses actions inconsistently. The agent can enforce exact targets and recognized language patterns, but an unsupported phrase may require another turn. The offline grammar handles one member change at a time. A live preview is a meaningful human review step, especially for requests outside the supported grammar. Read audit inserts remain best effort during a writer outage.
 
-The archived 1.2 release retained credit for its working lifecycle and race controls. Its original 155 isolated tests passed again. The new cross-interface booking race, concurrent idempotency and failed-move rollback tests passed against its Compose services. The old release failed the five cancellation probes and additional tests for DST and guest handling. Its prior recorded coverage exceeded 95%, but the script did not enforce that threshold. The [test report](TEST_REPORT.md) includes the release results, the earlier live model failures, and the limits of the performance comparison.
+## Code quality and style
+
+Pydantic validates persisted proposals, drafts and recovery checkpoints. Typed scheduling requests and shared output schemas reduce adapter drift. Test coverage includes real HTTP, MCP, migrations, model stubs and fault injection.
+
+The planner loop still carries dynamic dictionaries for observations and temporary state. Coordinating the grammar, planner and runtime remains the most expensive area to maintain. Some tests have to simulate database privileges and time through an administrator in a disposable project. Hosted CI execution and portability beyond the tested host remain unverified.
+
+## Performance and efficiency
+
+A late calendar page now has a cursor path and an optimized visibility check. Calendar reads batch memberships. The updated load harness checks database outcomes, including deadlocks, alongside the HTTP responses.
+
+The price of deterministic lock order is serialization even for disjoint appointments on the same participant-day. Every durable step also incurs a transaction. The benchmark is closed-loop, uses a small fixed directory and cannot predict performance under a sustained arrival rate, multiple replicas or provider saturation. Host inference costs are outside the Docker CPU and memory figures. See the [measurements and limits](TEST_REPORT.md).

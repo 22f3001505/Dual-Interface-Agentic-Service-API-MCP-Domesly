@@ -28,7 +28,7 @@ flowchart TB
 
 ## Persistent model
 
-See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py) and [row isolation](../migrations/versions/0002_actor_isolation.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
+See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py) and [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
 
 ```mermaid
 erDiagram
@@ -85,6 +85,7 @@ erDiagram
         uuid id PK
         uuid actor_id
         jsonb state
+        jsonb in_flight
         uuid active_turn
         timestamptz lease_until
         timestamptz expires_at
@@ -94,6 +95,8 @@ erDiagram
         uuid conversation_id FK
         text message
         text reply
+        uuid proposal_id
+        uuid reply_to_proposal
         string status
     }
     TOOL_RUNS {
@@ -131,23 +134,24 @@ sequenceDiagram
         M-->>A: Structured observation
         A->>DB: Append sanitized step
     end
-    opt All live changes or demo cancellation
+    opt Live changes, cancellations or resumed member changes
         A->>DB: Store exact proposal, version and expiry
         A-->>U: Preview
-        U->>A: Yes in same conversation
+        U->>A: Yes with exact proposal ID in same conversation
         A->>DB: Reserve next turn and load proposal
     end
+    A->>DB: Checkpoint the validated change under the active lease
     A->>M: book_appointment with derived operation ID
     M->>S: Revalidate identity, arguments and policy
     S->>DB: Claim key, insert meeting and slots, save result and event
     DB-->>S: Commit or reject conflict
     S-->>M: Outcome
     M-->>A: Structured tool result
-    A->>DB: Save verified reference, reply and steps
+    A->>DB: Commit reply, terminal event, reference and lease release
     A-->>U: Verified outcome
 ```
 
-A planner never holds a database connection while waiting for an external tool or model. A 90-second lease serializes turns within one conversation. On the next message after a stale lease, the repository marks the abandoned turn `unknown` and clears stale state. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
+A planner never holds a database connection while waiting for an external tool or model. A 90-second lease serializes turns within one conversation. The next message after expiry fences the old worker with a new deadline. Recovery performs a read-only MCP operation lookup for a checkpointed write and restores verified results. Unverifiable outcomes end as `unknown` with no pending action. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
 
 ## Concurrent requests and retries
 
@@ -156,9 +160,9 @@ sequenceDiagram
     participant R as REST
     participant M as MCP
     participant DB as PostgreSQL
-    R->>DB: Insert slots for Alice and Rahul
-    M->>DB: Insert overlapping slots for Sam and Rahul
-    Note over DB: GiST exclusion serializes conflicting reservations
+    R->>DB: Lock sorted participant-days and insert slots for Alice and Rahul
+    M->>DB: Wait on shared participant-day before reserving Sam and Rahul
+    Note over DB: GiST exclusion enforces exact ranges
     R->>DB: Save operation, append audit event and commit
     DB-->>M: Overlapping range rejected
     M->>DB: Roll back and record rejection separately
@@ -176,6 +180,6 @@ An HTTP caller receives `X-Request-ID` and `X-Correlation-ID`. The agent forward
 
 Compose runs one Uvicorn process per adapter. The HTTP concurrency ceilings are 100 each for REST and MCP and 50 for the agent. Concurrent requests use asynchronous I/O on the process event loop. The application has no per-request worker thread or global conversation lock. Per-actor rate checks complete synchronously before the next await. PostgreSQL constraints, row locks and leases arbitrate work across tasks and processes.
 
-Each database operation owns a short transaction from a role-specific pool. A page of appointments uses one bounded select plus a single batched membership query when there are results. The history path reads only the visible version before fetching events. It skips membership hydration. The agent releases its transaction before network calls, reuses the MCP session within a turn and uses a separate HTTP client for live planning. A fault can trigger a fresh MCP connection to reconcile a write. Shutdown disposes the database engines.
+An agent maintenance task sweeps expired sessions hourly in small, actor-scoped batches. Each database operation owns a short transaction from a role-specific pool. A page of appointments uses one bounded select plus a single batched membership query when there are results. The history path reads only the visible version before fetching events. It skips membership hydration. The agent releases its transaction before network calls, reuses the MCP session within a turn and uses a separate HTTP client for live planning. A fault can trigger a fresh MCP connection to reconcile a write. Compose gives services 100 seconds to stop. The agent has a 90-second graceful shutdown budget around a 60-second planning limit. Shutdown disposes the database engines.
 
-The shared web factory accepts a service-specific readiness check. Independent probes run concurrently under a three-second deadline. Liveness remains independent of the database and planner. Tool contracts and their output validators are initialized once per MCP process. REST can start without importing the agent or MCP SDK. See [engineering decisions](DECISIONS.md) and [local measurement criteria](SCORECARD.md).
+The shared web factory accepts a service-specific readiness check. Independent probes run concurrently under a three-second deadline. Liveness remains independent of the database and planner. Tool contracts and their output validators are initialized once per MCP process. REST can start without importing the agent or MCP SDK. See [engineering decisions](DECISIONS.md) and [review findings](SCORECARD.md).

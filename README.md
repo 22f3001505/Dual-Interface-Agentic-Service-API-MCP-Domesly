@@ -15,7 +15,7 @@ The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM
 
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
-See the [engineering scorecard](docs/SCORECARD.md) for the four review categories and [verification report](docs/TEST_REPORT.md) for the measurements.
+The [engineering review](docs/SCORECARD.md) explains remaining risks. The [verification report](docs/TEST_REPORT.md) records measured results and reproduction steps.
 
 ## Connect
 
@@ -49,9 +49,11 @@ unset TOKEN
 | Relative to `/api/v1/conversations` | Contract |
 |---|---|
 | `POST` | Optional `timezone`. Returns `id`, `timezone` and `expires_at`. |
-| `POST /{id}/messages` | Send `{"message":"…"}` and a UUID `Idempotency-Key`. Returns `turn_id`, `reply` and `status`. |
+| `POST /{id}/messages` | Send `{"message":"…"}` and a UUID `Idempotency-Key`. Returns `turn_id`, `reply`, `status` and nullable `proposal_id`. |
 | `GET /{id}/messages` | History for the caller. `limit` and `offset` count whole turns. |
 | `GET /{id}/runs` | Sanitized chronological events within a page. `limit` and `offset` count steps. |
+
+**Confirming a change** requires the `proposal_id` returned with that specific preview. For example, send `{"message":"yes","proposal_id":"f4929166-aa0b-47c0-b427-770b5e3219b1"}` with the real preview ID and a fresh message key. Send `"no"` with the same field to decline. Each preview lasts five minutes. Stale or missing IDs on a pending decision return HTTP 409. A client should attach the ID of the preview the user saw, even if another tab shows a newer one.
 
 Use a fresh key for each new message or scheduling mutation. Retry a particular request with its original key and body. A `completed` turn can contain a clarification or rejection. For `unknown` outcomes, check the operation ID in the reply before requesting another change.
 
@@ -75,9 +77,9 @@ scripts/check.sh
 
 ### Measure release performance
 
-Run `scripts/check.sh --benchmark` or `make benchmark` for a 180-second test with fresh, uninstrumented release containers. The default schedule starts four contested bookings and one demo-agent read workflow every two seconds. The harness checks booking, conflict, replay, lookup, cancellation and conversation replies. It reports request and workflow latency, throughput, peak in-flight requests and Docker CPU and memory samples. Missing Docker measurements are explicitly marked unavailable.
+Run `scripts/check.sh --benchmark` or `make benchmark` for a 180-second test in fresh containers without coverage tracing. It seeds 10,000 four-person appointments and compares first, deep-offset, cursor, overlap and MCP pages. Every two seconds, four pairs of organizers race to book shared guests while two people independently list their populated calendars and ask who is attending. The harness checks actual HTTP results against PostgreSQL audit and turn counts. It reports latency, throughput, concurrency, quota waits, CPU and memory. Missing Docker samples are reported as unavailable.
 
-For a short check use `DOMESLY_LOAD_SECONDS=30 DOMESLY_LOAD_LANES=2 scripts/check.sh --benchmark`. Choose 1–5 simultaneous contested bookings. The normal `scripts/check.sh` run includes tests and coverage tracing, so use the separate benchmark for release timings.
+For a short check use `DOMESLY_LOAD_SECONDS=30 DOMESLY_LOAD_LANES=2 scripts/check.sh --benchmark`. Choose 1–5 simultaneous contested bookings. `DOMESLY_LOAD_INTERVAL_MS=0` runs consecutive batches within the per-actor rolling quotas. The [live-model benchmark](docs/AGENT.md#verify-with-ollama) is opt-in. The normal `scripts/check.sh` run includes tests and coverage tracing, so use the separate benchmark for release timings.
 
 To stop the regular stack, run `docker compose down`. Named volumes retain credentials, appointments and conversations. Never discard individual password volumes while keeping the database. For startup problems inspect `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. Port overrides in `.env` change Compose bindings. Export matching port values in your shell before running the host demo.
 
@@ -92,5 +94,5 @@ This is a local assessment deployment for a closed four-person directory. Option
 - [Security controls and residual risks](docs/SECURITY.md)
 - [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
 - [Test report](docs/TEST_REPORT.md)
-- [Domesly 1.3 release changes](docs/RELEASE_1_3.md)
+- [Domesly 1.4 changes and upgrade notes](docs/RELEASE_1_4.md)
 - [Status and submission checklist](PROJECT_STATUS.md)

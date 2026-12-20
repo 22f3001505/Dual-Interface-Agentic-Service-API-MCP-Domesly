@@ -1,6 +1,6 @@
 # Domesly scheduling agent
 
-The [runtime](../app/agent/runtime.py) drives a conversation through the same authenticated MCP tools an independent client can call. Both providers use real discovery and scheduling. The agent's own database credentials only grant access to conversation tables.
+The [runtime](../app/agent/runtime.py) drives a conversation through the same authenticated MCP tools an independent client can call. Both providers use real discovery and scheduling. The agent's own database credentials allow access to private conversation tables and the migration revision.
 
 ## Try the offline provider
 
@@ -15,16 +15,17 @@ Leave `LLM_PROVIDER=demo` in `.env`. Start a conversation and send each line as 
 | Who is attending? | Fetch the current roster. This also works after an agent restart. |
 | Remove Priya. | Remove her and release her reservation. |
 | Cancel that meeting. | Preview the specific meeting and ask for confirmation. |
-| Yes. | Submit a cancellation against the version saved with the preview. |
+| Yes. | Include the preview’s `proposal_id` in the JSON body. Submit the cancellation against the saved version. |
 
 The [demo provider](../app/agent/demo.py) uses a limited English grammar. It runs locally without an LLM key. Try these additional requests.
 
 - **Incomplete booking** — Send “Book a meeting with Rahul.”, then “Tomorrow”, then “10 AM”. The pending booking is saved with conversation state. The default duration is 30 minutes and the title is “Meeting”.
 - **Common phrasings** — “Schedule a 30-minute call with Rahul tomorrow at 10 AM” and “Book a meeting titled Roadmap with Rahul tomorrow at 10 AM” both work offline. Use double quotes around titles that contain words such as “with” or “on”. “Can you pencil in half an hour with Rahul tomorrow at ten?” asks AM or PM and keeps the pending time and guest.
-- **Two guests** — “Book a meeting with Rahul and Priya tomorrow at 2 PM for 45 minutes.” Use up to two first names joined by “and” or a comma. Quote titles that contain scheduling words. An unsupported guest list after the title cannot be absorbed into an unquoted title to make a solo booking. Add other members in later turns.
+- **Two guests** — “Book a meeting with Rahul and Priya tomorrow at 2 PM for 45 minutes.” Use up to two first names joined by “and” or a comma. Quote titles that contain scheduling words. An unsupported guest list after the title cannot be absorbed into an unquoted title to make a solo booking. Add other members one per turn. “Add Rahul and Priya” keeps the selected meeting and asks for separate changes.
 - **Incomplete move** — After selecting a meeting, try “Move it to eleven”, then “AM”. The agent keeps the date, meeting ID and version for five minutes. A conflicting edit or an expired draft requires a new selection.
-- **Availability** — “Is Rahul free tomorrow at 3 PM?” This checks both Rahul and the caller. Include a date.
-- **Browse** — “What meetings do I have next week?” or “List my meetings tomorrow.” The next week starts on Monday. The reply shows at most ten meetings. Use `show <appointment UUID>` to select one explicitly.
+- **Member correction** — After selecting a meeting, send “Add”, then “Priya”. The agent shows a preview. Review the meeting, guest and role before confirming. A corrected name after “Remove Pri” also triggers a preview. The name must follow immediately and the draft lasts five minutes.
+- **Availability** — “Is Rahul free tomorrow at 3 PM?” This checks both Rahul and the caller. “Is Rahul free at 3 PM?” followed by “Tomorrow” retains the guest, clock and duration. “Book a meeting with Rahul tomorrow at 10 AM for one hour” also works.
+- **Browse** — “What meetings do I have next week?” or “List my meetings tomorrow.” The next week starts on Monday. Each reply shows up to ten meetings. Say “Next page” or “Show more” immediately after the list to keep the original dates and filters. Another instruction clears the saved page. Even a single meeting on a continuation page needs explicit selection. Use `show <appointment UUID>` to select one explicitly.
 - **Time** — Use today, tomorrow, or `YYYY-MM-DD` with an AM/PM clock or 24-hour `HH:MM`. The conversation timezone defaults to `Asia/Kolkata`. The demo asks for clarification at daylight saving gaps or folds. Choose another local time or use the [typed interfaces](INTERFACES.md) with explicit offsets.
 
 Use one instruction per message. Unsupported phrases can trigger a clarification. Rephrase using the examples or switch to the live provider for broader language support.
@@ -49,14 +50,14 @@ The [live adapter](../app/agent/providers.py) uses the [Chat Completions functio
 
 ## How a turn works
 
-1. Reserve the conversation for the authenticated actor. Replaying a message with the same idempotency key returns the stored reply. Reusing that key with a different message fails.
-2. Discover tools through the [official Python SDK's Streamable HTTP client](https://github.com/modelcontextprotocol/python-sdk/blob/v1.x/src/mcp/client/streamable_http.py). Reuse that session for the actor’s turn and reopen it after transport failure. Offer only known scheduling tools. Keep operation reconciliation, replay IDs and version checks under application control.
-3. Ask the provider for one action. Validate proposed tool arguments against the discovered JSON Schema and local Pydantic contract, which canonicalizes UUIDs and timestamps. Each successful read becomes a structured observation for the next decision. The live model can also select a clarification topic or request an answer from the last result.
-4. Resolve references from the conversation's verified meeting ID, an explicit ID in the current message, or a unique first-page result. A one-item page requested with a limit of one cannot establish uniqueness. Ambiguous results, failed operations and new availability checks clear stale focus. Find participants from a unique directory result or the verified meeting roster.
+1. Reserve the conversation for the authenticated actor. Retry an identical message and proposal ID with its original key to retrieve the saved result. A superseded, consumed or expired preview cannot be replayed. A key used with different input returns a conflict.
+2. Discover tools through the [official Python SDK's Streamable HTTP client](https://github.com/modelcontextprotocol/python-sdk/blob/v1.x/src/mcp/client/streamable_http.py). Reuse that session for the actor’s turn and reopen it after transport failure. Offer only known scheduling tools. Without a verified meeting, the planner can look up users, check availability, list meetings or request a booking. Selecting a single meeting makes appointment-specific tools available on the next step. A recognized calendar, roster or cancellation request further narrows the model’s choices. Keep operation reconciliation, replay IDs and version checks under application control.
+3. For a recognized move, derive the new time from the request and the verified appointment. A calendar continuation reuses the stored filters and cursor. Otherwise ask the provider for one action. Validate proposed tool arguments against the discovered JSON Schema and local Pydantic contract, which canonicalizes UUIDs and timestamps. Each successful read becomes a structured observation for the next decision. The live model can also select a clarification topic or request an answer from the last result.
+4. Resolve references from the conversation's verified meeting ID, an explicit ID in the current message, or a unique first-page result. A one-item page requested with a limit of one cannot establish uniqueness. Ambiguous results, failed operations and new availability checks clear stale focus. An explicit meeting UUID overrides remembered focus. Directory search supports partial names, but a mutation requires one exact case-insensitive match. A partial “Ali” never authorizes inviting Alice. A single name correction can resume a recognized booking.
 5. Verify availability for the proposed time and actual guests before offering a booking. In live mode the planner sees resolved IDs as the guest choices. The organizer is implicit. If a resolved guest disappears, allow one correction inside the planning budget. A repeated omission or unresolved ID leads to clarification.
-6. Require a preview and user approval for **every live write** and **every demo cancellation**. Reply “yes” within five minutes to approve exactly the saved arguments. A different reply clears that proposal. Existing-meeting changes carry the verified version, so a concurrent edit invalidates approval. The scheduling service enforces authorization again at execution.
+6. Require a preview and user approval for **every live write**, **every cancellation** and **member changes resumed with a name**. Within five minutes, send `{"message":"yes","proposal_id":"<preview UUID>"}` to approve the saved arguments or `{"message":"no","proposal_id":"<preview UUID>"}` to decline. Both messages need a new UUID idempotency key. Missing, unrelated and stale preview IDs return 409 `stale_proposal` without changing the current proposal. A new unrelated instruction supersedes the preview. Existing-meeting changes carry the verified version, so a concurrent edit invalidates approval. The scheduling service enforces authorization again at execution.
 7. Validate structured results. For writes, verify organizer, status and applicable transition details such as version, time or member role. The [reply renderer](../app/agent/replies.py) reports verified facts. A successful meeting member list is a complete attendance answer and ends the turn immediately. Unverified model prose cannot claim a successful operation.
-8. Save the reply and conversation state. The run log records tool names, status, sanitized arguments, result counts, identifiers, elapsed time and decision summaries. Raw messages belong to private conversation history. The run log excludes model deliberation and raw provider responses.
+8. Save the terminal event, reply, state and lease release together. The run log records tool names, status, sanitized arguments, result counts, identifiers, elapsed time and decision summaries. Raw messages belong to private conversation history. The run log excludes model deliberation and raw provider responses.
 
 ## Bounds and recovery
 
@@ -66,9 +67,11 @@ The [live adapter](../app/agent/providers.py) uses the [Chat Completions functio
 | Model HTTP responses | Up to 1 MiB each for the catalog and completion. The client requests identity encoding and rejects compressed responses. Live planning reuses one client per turn. |
 | Live context | 24,000 serialized message characters, excluding function schemas. A single tool payload above 6,000 characters becomes a notice. |
 | Execution | Up to 8 planning steps and 10 MCP tool invocations including retries and reconciliation, with at most one mutation per turn |
-| Time | 60 seconds per turn, 10 seconds per tool, 16 seconds per provider attempt |
+| Time | 60 seconds per turn, 10 seconds per tool, 25 seconds per provider attempt within the same overall deadline |
 | Retries | One retry for transient discovery, read or model failures. Writes never retry automatically. |
 | Concurrency | One active turn per conversation, with a 90-second recovery lease |
+
+Before sending a mutation, the agent checkpoints the validated change in private conversation storage. When a worker disappears, the next message after lease expiry takes a 30-second recovery lease. The agent queries the saved operation through MCP and validates its tool, target and result. A verified commit restores the reply and meeting focus. The old worker cannot append further steps. Recovery never reissues a write. If no verified result is available, the turn closes as `unknown`.
 
 After a lost write response, the runtime asks `get_operation_status` for the server-generated operation ID and checks the saved result against the original request. If verification fails or a turn is interrupted, the API reports an unknown outcome and provides the operation ID. Check that ID with the same actor before submitting any fresh change. A completed turn can also contain a request for clarification or a rejected action.
 
@@ -87,4 +90,8 @@ LLM_REASONING_EFFORT=none
 LLM_MAX_COMPLETION_TOKENS=256
 ```
 
+The release check used a local Ollama process configured with `OLLAMA_CONTEXT_LENGTH=8192` and `OLLAMA_NUM_PARALLEL=1`. That is enough for the short synthetic conversations in the smoke test. Larger histories and tool payloads can require more context. On a slower machine, a request may hit the 25-second provider limit or the 60-second turn deadline. Inspect the step log and check the operation ID before repeating a change.
+
 Run `python -m scripts.live_smoke --extended` with the regular REST, MCP and agent services running on their configured ports. The script checks model-driven participant lookup and availability, confirms the proposed write, verifies the date and participants through REST, checks conversation context, and cancels its test appointments. The extended run adds a second natural-language booking and explicitly verifies agent-confirmed cancellation. Export `API_PORT` and `AGENT_PORT` in the calling shell if the stack uses other ports. [Ollama Chat Completions compatibility](https://docs.ollama.com/api/openai-compatibility).
+
+For concurrent live reads, export the same `LLM_*` values in the shell, then run `scripts/check.sh --benchmark-live`. The script uses an isolated database, two concurrent users and real model inference. The default two-second launch window admits a full batch and waits for its completion. Use a trusted provider and synthetic data. Model charges may apply. The default verification and benchmark commands use demo mode.

@@ -10,4 +10,4 @@
 | The load run had one organizer and staggered, uncontended slots | Two organizers now race for a common guest in each slot while all four actors exercise the conversational API. The test checks every winner, conflict, replay and cancellation. |
 | The repository had no commits | The archived 1.1.0 contents form the baseline commit. The 1.2.0 commit records the changes and verification evidence. |
 
-Use `docker compose up --build -d --wait` to refresh the services on existing local volumes. The release keeps Alembic revision `0002`. [Verification report](TEST_REPORT.md).
+Use `docker compose up --build -d --wait` to refresh the services on existing local volumes. The release keeps Alembic revision `0002`. The historical report is available at `v1.2.0:docs/TEST_REPORT.md`.

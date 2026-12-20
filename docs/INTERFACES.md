@@ -80,9 +80,9 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 | `GET /users` | `find_users` | Supply `query` to search names. Returns up to 25 users. |
 | `POST /availability/check` | `check_availability` | Send a window and optional `member_ids`. Returns a single `available` flag for the group including the caller. |
 | `POST /appointments` | `book_appointment` | Send a window, `title` and optional `member_ids`. The caller becomes organizer. |
-| `GET /appointments` | `list_appointments` | Optional query fields `start_at`, `end_at`, `status`, `limit`, `offset`. |
+| `GET /appointments` | `list_appointments` | Optional `start_at`, `end_at`, `status`, `limit`, `offset` and `cursor`. Returns `appointments` and `next_cursor`. |
 | `GET /appointments/{appointment_id}` | `get_appointment` | Returns the current appointment, member roles and version. |
-| `PATCH /appointments/{appointment_id}/reschedule` | `reschedule_appointment` | Supply a replacement window. Keeps the same ID and members. |
+| `PATCH /appointments/{appointment_id}/reschedule` | `reschedule_appointment` | Supply a replacement window. An unchanged instant range and timezone returns 409 without a version increment or history entry. |
 | `POST /appointments/{appointment_id}/cancel` | `cancel_appointment` | No body. Cancels the appointment and releases every slot. |
 | `GET /appointments/{appointment_id}/members` | `list_meeting_members` | Includes the organizer. |
 | `POST /appointments/{appointment_id}/members` | `add_meeting_member` | Supply `user_id` and optional `role`, which defaults to `required`. |
@@ -95,10 +95,14 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 
 - Use a fresh UUID for each write, supplied as the REST `Idempotency-Key` header or MCP `operation_id`. Use that same key to reconcile a lost response. A missing operation means there is no committed record visible yet. A concurrent request can still be in progress.
 - To change an existing appointment, pass the current `expected_version` as a REST query parameter or MCP argument. This is optional and protects against stale edits. On `version_conflict`, read the latest appointment and confirm the intended change.
-- Send one value per REST query field, trace header and idempotency header. Use unique JSON keys at every level. Existing appointment changes accept only `expected_version` in the query, expressed as decimal digits from 1 to 2,147,483,647. Cancellation and member removal accept an empty request or `{}`. Putting the version in the body returns 422.
+- Unknown query fields return 422, including on history and member reads. Send one value per REST query field, trace header and idempotency header. Use unique JSON keys at every level. Existing appointment changes accept only `expected_version` in the query, expressed as decimal digits from 1 to 2,147,483,647. Cancellation and member removal accept an empty request or `{}`. Putting the version in the body returns 422.
 - Members can read their meetings. Only the organizer may change upcoming scheduled meetings. Cancellation is terminal. Guests removed from a meeting lose read access.
 - Choose a future time, an IANA timezone and ISO timestamps including UTC or a valid offset for the zone. Both the submitted and localized timestamps must fall in years 2–9998. Duration must be 5 minutes to 8 hours of elapsed time. New booking and move history records use the same localized timestamps as the verified calendar snapshot. Adjacent slots are allowed. Up to 20 distinct guests may be invited. Exclude the organizer from the guest list.
 - Calendar filters select appointments overlapping the supplied interval. Results are ordered by start time, then ID. Status accepts `scheduled` or `cancelled`. Page size defaults to 25 with a maximum of 100. Offset ranges from 0 to 10,000. URL-encode positive UTC offsets in query strings.
+
+### Page through a calendar
+
+Request `GET /api/v1/appointments?status=scheduled&limit=25`. If `next_cursor` is present and non-null, pass it back as `cursor` with the same filters, omitting `offset`. MCP uses the same fields on `list_appointments`. A nonzero offset with a cursor returns a validation error. Each page checks the current actor's visibility. The cursor stores the last start instant and ID. Concurrent edits can move an item between pages. Use the appointment ID to detect repeats during a long traversal.
 
 ### Responses and errors
 
@@ -109,6 +113,7 @@ REST returns the resource directly. Booking returns HTTP 201. All other successf
 | 401 | Missing, invalid or expired token |
 | 403 | Caller is forbidden to make the requested change |
 | 404 | Missing or inaccessible resource |
+| 405 | Unsupported method. The `Allow` header lists the available methods. |
 | 409 | Calendar overlap, stale version, invalid state or reused key with different arguments |
 | 413 / 422 | Body larger than 64 KiB or invalid input |
 | 429 | Per-actor rate limit reached |
@@ -116,4 +121,4 @@ REST returns the resource directly. Booking returns HTTP 201. All other successf
 
 MCP tool responses include both JSON text and `structuredContent`. A successful availability check might return `{"ok":true,"data":{"available":false},"error":null}`. Domain errors set `isError` and return `{"ok":false,"data":{},"error":{"code":"validation","message":"Invalid arguments. Check the tool schema."}}`. Authentication failures occur at the HTTP boundary before discovery or tool execution.
 
-For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. The latter checks the database roles used by the process. Agent readiness also checks MCP and, in live mode, the configured model catalog. The checks share a three-second deadline.
+For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. The latter checks the schema revision, login state, transaction mode, required privileges and active row security for each pool. No canary write is made. Agent readiness also checks MCP and, in live mode, the configured model catalog. The checks share a three-second deadline.

@@ -55,3 +55,19 @@ HTTP requests can repeat headers and scalar query parameters. Multiple JSON fiel
 ## 11 · Verify the proposed participants
 
 A model can find someone correctly, then omit them from the booking call. The live planner receives the resolved identifiers as choices. The runtime checks the requested window and guest list against the availability observation and calls the tool again if necessary. A missing resolved guest gets one planning correction inside the existing step budget. Repeated omissions lead to clarification. This favors a clarification when an intentional omission cannot be distinguished from a model mistake. The user still approves the exact live proposal before any write.
+
+## 12 · Bind a human decision to one preview
+
+A conversation serializes work, but two clients can display different previews at the same time. Store a random proposal ID with the original preview and require it on the decision. Check the binding under the conversation lock before reserving a new turn. Replaying a consumed or replaced preview returns a conflict. Replaying the completed decision itself returns its original result. This distinction requires a client change and prevents a delayed approval from targeting a newer request.
+
+## 13 · Recover across the two commit boundaries
+
+The agent has no scheduler table privileges. It checkpoints its intended change before submission, then calls the MCP tool with a deterministic operation ID. The reply, state, lease release and terminal step share one agent transaction. After a crash, one worker takes a new deadline for the old turn. Each step checks the active turn and deadline under lock. Recovery reads the operation through MCP without holding a database connection and verifies the stored result against the checkpoint. Missing evidence yields an unknown outcome. No automatic retry creates another appointment.
+
+## 14 · Order reservations before enforcing exact conflicts
+
+PostgreSQL's range exclusion constraint protects the calendar even when multiple processes issue writes. A mixed run revealed a deadlock while competing bookings returned the expected HTTP outcomes. The writer now obtains transaction-scoped advisory locks in sorted order for each affected participant and UTC date before inserting or moving reservations. Moving an appointment covers the original and new dates. A half-open range ending at midnight excludes the following date. Each key combines a 40-bit UUID prefix and a 22-bit date ordinal. Collisions can introduce harmless extra waiting. Disjoint appointments on the same participant-day also serialize. The full UUID and precise time range remain subject to the exclusion constraint. A deadlock returns a retryable service error, never a claim that a slot is occupied.
+
+## 15 · Seek through visible calendar rows
+
+A cursor represents an ordered position in `(start_at, id)`. Every request rechecks visibility. Read one extra parent row to detect continuation and hydrate at most 100 meetings per page. For time filters the eight-hour database constraint gives a safe lower bound on indexed start times. Keep the exact end-time comparison for meetings that span the left edge. Reader policies first match the caller’s own membership and avoid repeated function calls for that row.

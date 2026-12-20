@@ -18,7 +18,7 @@ Use a fresh stack or ensure tomorrow's 10 AM and 11 AM slots are free on the see
 | 0–1 min | Docker services and the two scheduling interfaces | PostgreSQL, REST, MCP and agent are healthy. Bootstrap and migration exit successfully. |
 | 1–3 min | Book through REST and add a member using an independent MCP client | Both calls work on the same appointment ID. Follow the runnable [interface example](INTERFACES.md). |
 | 3–6 min | Run `python3 scripts/demo.py --restart` | The agent finds Rahul, checks availability, books, adds Priya, moves the meeting and recalls the roster after restart. |
-| 6–7 min | Confirm cancellation and inspect the trace | The preview leaves the meeting scheduled. Confirmation cancels it. REST verifies version 4. |
+| 6–7 min | Confirm cancellation and inspect the trace | The preview leaves the meeting scheduled. The script submits the preview ID with “yes” to cancel it. REST verifies version 4. |
 | 7–9 min | Show concurrent booking, rollback and database privileges | Run the targeted tests below or open the [test report](TEST_REPORT.md). |
 | 9–10 min | Explain retry and recovery | A lost write response is reconciled by operation ID. An interrupted confirmation cannot be reused. |
 
@@ -36,5 +36,5 @@ These targeted tests use the stack started above. The full `scripts/check.sh` la
 - **What happens if a reschedule conflicts?** Changing the parent time cascades to every participant reservation. An exclusion violation rolls the entire update back, including the operation claim. The original reservation survives.
 - **Why parse statements when values are bound?** Binding keeps values out of SQL syntax. Parsing catches unsafe read templates. Restricted credentials and read-only transactions supply separate enforcement.
 - **How does the model affect permissions?** The model proposes a tool call. The runtime validates the action and its references, requires confirmation for live writes and checks the tool result. MCP and the scheduler still authenticate and authorize the operation.
-- **What survives a restart?** Conversations, verified references, pending proposals with an expiry, committed operation snapshots and audit events. A crashed turn gets marked unknown when its lease expires and the conversation is next used.
+- **What survives a restart?** Conversations, verified references, pending proposals with an expiry, committed operation snapshots and audit events. After lease expiry, the next message checks any checkpointed operation. Verified commits restore the result. Other abandoned turns close as unknown.
 - **What would a public deployment need?** Production identities, TLS, coordinated quotas, operational retention, monitored availability and tested restores. See the [security model](SECURITY.md).
