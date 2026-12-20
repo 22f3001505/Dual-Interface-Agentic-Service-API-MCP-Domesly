@@ -1123,3 +1123,68 @@ async def test_guest_followup_cannot_edit_another_meeting(scenario):
     await client.agent().execute(follow)
     assert "member_draft" not in follow.state
     assert not client.calls and "pending_action" not in follow.state
+
+
+async def test_planner_catalog_grows_only_after_a_unique_meeting_is_found():
+    client = Stub(ok({"appointments": [MEETING]}), ok(MEETING))
+    planner = Script(
+        Action("list_appointments"),
+        Action("get_appointment", {"appointment_id": MEETING["id"]}),
+        Action("answer"),
+    )
+    reply = await client.agent(planner).execute(turn("Look up the one meeting I have."))
+    assert MEETING["id"] in reply
+    first, second, _ = planner.choose.await_args_list
+    assert set(first.args[1]) == {
+        "book_appointment",
+        "list_appointments",
+        "find_users",
+        "check_availability",
+    }
+    assert {"get_appointment", "cancel_appointment"} <= set(second.args[1])
+    assert "get_operation_status" not in second.args[1]
+
+
+@pytest.mark.parametrize(
+    "message,choices",
+    [
+        ("Who is attending?", {"list_meeting_members", "get_appointment"}),
+        ("Cancel it.", {"get_appointment", "cancel_appointment"}),
+        ("List my meetings.", {"list_appointments"}),
+    ],
+)
+async def test_known_intent_narrows_the_model_catalog(message, choices):
+    planner = Script(Action("clarify", {"topic": "intent"}))
+    client = Stub(ok({"members": MEETING["members"]}))
+    await client.agent(planner).execute(turn(message, REFERENCE))
+    assert set(planner.choose.await_args.args[1]) == choices
+
+
+def test_compact_model_catalog_retains_title_validation_and_stable_prefix():
+    from app.agent.providers import _functions, _messages
+
+    first = _functions(CATALOG)
+    after = _functions(CATALOG, (RAHUL["id"],))
+    idx = next(i for i, row in enumerate(first) if row["function"]["name"] == "book_appointment")
+    assert idx > 0 and first[:idx] == after[:idx]
+    schema = first[idx]["function"]["parameters"]
+    assert "title" not in schema and "title" in schema["required"]
+    assert schema["properties"]["title"]["maxLength"] == 160
+    assert "title" in CATALOG["book_appointment"].inputSchema
+    request = turn("Schedule with Rahul.")
+    request.observations.append((Action("find_users", {"query": "Rahul"}), {"users": [RAHUL]}))
+    assert RAHUL["id"] in _messages(request, tuple(request.resolved_users()))[0]["content"]
+
+
+async def test_stalled_provider_attempts_are_bounded_before_tool_execution(monkeypatch):
+    async def stalled(*_args):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(runtime, "MODEL_TIMEOUT", 0.01)
+    planner = Script()
+    planner.choose.side_effect = stalled
+    client = Stub()
+    assert await client.agent(planner).execute(turn(BOOK)) == ERRORS["provider"]
+    assert planner.choose.await_count == 2
+    assert sum(e["status"] == "retry" for e in client.events) == 1
+    client.call.assert_not_awaited()

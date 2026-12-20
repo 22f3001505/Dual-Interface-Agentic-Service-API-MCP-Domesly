@@ -45,6 +45,7 @@ from app.agent.intent import (
     schedule_request,
 )
 from app.agent.providers import (
+    MODEL_TIMEOUT,
     QUESTIONS,
     Action,
     Data,
@@ -149,15 +150,33 @@ def verified(action: Action, raw: Data, actor: UUID | None) -> Data:
         raise ToolUnavailable from exc
 
 
-def _known_target(turn: Turn, target: object) -> bool:
+def _target(turn: Turn) -> str | None:
     # An explicit selection supersedes focus. Do not let the model choose
     # among multiple supplied IDs, or fall back to stale context.
     explicit = set(
         re.findall(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", turn.message.lower())
     )
     if explicit:
-        return isinstance(target, str) and explicit == {target}
-    return isinstance(target, str) and target == turn.state.get("last_appointment_id")
+        return next(iter(explicit)) if len(explicit) == 1 else None
+    focus = turn.state.get("last_appointment_id")
+    return focus if isinstance(focus, str) else None
+
+
+def _planner_tools(turn: Turn, tools: dict[str, Tool]) -> dict[str, Tool]:
+    """Only describe actions usable at this step. Recompute after each observation."""
+    if roster_request(turn):
+        choices = {"get_appointment", "list_meeting_members"}
+    elif calendar_request(turn):
+        choices = {"list_appointments"}
+    elif cancel_request(turn):
+        choices = {"get_appointment", "cancel_appointment"}
+    elif _target(turn) is None:
+        # Discovery still returns the full catalog. Without a meeting reference
+        # the planner must search before it can inspect or change an appointment.
+        choices = {name for name in tools if "appointment_id" not in INPUTS[name].model_fields}
+    else:
+        return tools
+    return {name: tool for name, tool in tools.items() if name in choices}
 
 
 class Agent:
@@ -508,7 +527,9 @@ class Agent:
             action = plan_move(turn)
             if action is None:
                 action = await self._attempt(
-                    "model", lambda: self.provider.choose(turn, offered), 16
+                    "model",
+                    lambda: self.provider.choose(turn, _planner_tools(turn, offered)),
+                    MODEL_TIMEOUT,
                 )
             if (editing or cancelling) and action.name == "list_appointments":
                 return await self._clarify(turn, "appointment", start)
@@ -543,9 +564,7 @@ class Agent:
                 arguments = {**arguments, "operation_id": str(uuid5(turn.turn_id, "mutation"))}
             action = _validate(Action(action.name, arguments), self.tools)
             arguments = action.arguments
-            if "appointment_id" in arguments and not _known_target(
-                turn, arguments["appointment_id"]
-            ):
+            if "appointment_id" in arguments and arguments["appointment_id"] != _target(turn):
                 return await self._clarify(turn, "appointment", start)
             constrained = self._constrain(turn, slot, action)
             if constrained.name == "clarify":
@@ -600,7 +619,7 @@ async def _provider() -> AsyncIterator[Provider]:
         case "demo":
             yield DemoProvider()
         case "live":
-            async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=MODEL_TIMEOUT, trust_env=False) as client:
                 yield LiveProvider(client)
         case _:
             raise ValueError("LLM_PROVIDER must be demo or live")
