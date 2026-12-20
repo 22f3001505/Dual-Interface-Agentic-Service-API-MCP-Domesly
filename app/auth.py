@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app import quota
 from app.db import pool_usage
 from app.identity import AUDIENCE, ISSUER, SECRETS, USERS
 
@@ -77,7 +78,7 @@ class Boundary:
         recent = self.requests.setdefault(actor, deque())
         while recent and recent[0] <= now - 60:
             recent.popleft()
-        if len(recent) >= (60 if self.service == "agent" else 600):
+        if len(recent) >= quota.capacity(self.service):
             return True
         recent.append(now)
         return False
@@ -94,6 +95,7 @@ class Boundary:
         headers = Headers(scope=scope)
         status = 0
         failure: str | None = None
+        local_quota = False
 
         async def respond(message: Message) -> None:
             nonlocal status
@@ -115,7 +117,12 @@ class Boundary:
                 state.actor_id, state.token = authenticate(headers)
             except (jwt.InvalidTokenError, ValueError, TypeError):
                 return await reject(401, "unauthorized", "A valid access token is required.")
-            if self.throttled(state.actor_id, start):
+            admitted = await quota.admit(self.service, state.actor_id)
+            local_quota = admitted is None
+            # Shadow admissions so losing the shared counter does not grant a
+            # fresh local minute. Only PostgreSQL decides when it is reachable.
+            at_limit = admitted is False or self.throttled(state.actor_id, time.monotonic())
+            if admitted is False or (local_quota and at_limit):
                 return await reject(429, "rate_limit", "Too many requests. Retry later.")
             # These contracts have no repeated fields. Never choose one of two
             # conflicting retry keys, version preconditions or trace identities.
@@ -183,6 +190,7 @@ class Boundary:
                         "route": getattr(scope.get("route"), "path", None),
                         "db_checked_out": pool_usage(),
                         "failure": failure,
+                        "local_quota": local_quota,
                         "actor_id": str(getattr(state, "actor_id", "")),
                         "request_id": str(state.request_id),
                         "correlation_id": str(state.correlation_id),

@@ -57,6 +57,7 @@ class ConversationState(Stored):
     clarification: str | None = None
     booking_draft: str | None = Field(default=None, max_length=8192)
     availability_draft: str | None = Field(default=None, max_length=8192)
+    schedule_expires: float | None = None
     move_draft: MoveDraft | None = None
     member_draft: MemberDraft | None = None
     calendar_page: CalendarPage | None = None
@@ -65,6 +66,10 @@ class ConversationState(Stored):
     def single_draft(self) -> Self:
         if self.last_appointment_version is not None and self.last_appointment_id is None:
             raise ValueError("A version requires a selected appointment")
+        if self.schedule_expires is not None and not (
+            self.booking_draft or self.availability_draft
+        ):
+            raise ValueError("A scheduling deadline requires a draft")
         choices = (
             self.pending_action,
             self.move_draft,

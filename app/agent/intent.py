@@ -9,6 +9,7 @@ from app.agent.focus import clear_focus, select_focus
 from app.agent.providers import Action, Data, Turn, name_key
 from app.identity import USERS
 
+MEETING_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 DAY = r"today|tomorrow|\d{4}-\d{2}-\d{2}"
 HOUR_WORDS = dict(
     zip(
@@ -191,6 +192,7 @@ class SlotRequest:
     guests: tuple[str, ...]
     window: Data | Action
     title: str | None
+    expires: float
 
     def matches(self, args: Data) -> bool:
         window = self.window
@@ -210,10 +212,26 @@ def guest_names(text: str) -> tuple[str, ...]:
 
 def schedule_request(turn: Turn) -> SlotRequest | None:
     """Recognizable requests constrain the allowed participant set and time in either mode."""
-    text = _resume_schedule(turn, command_text(turn.message))
+    current = command_text(turn.message)
+    # Older conversations lack a deadline. A partial response must never
+    # authorize a booking from an unbounded or expired draft.
+    deadline = turn.state.get("schedule_expires") or 0
+    text = _resume_schedule(turn, current) if deadline > turn.now.timestamp() else current
+    expires = deadline if text != current else turn.now.timestamp() + 300
     match = BOOK.fullmatch(text) or AVAILABLE.fullmatch(text)
     if not match:
-        return None
+        # Normalize the common clock-before-day phrasing only for availability.
+        alternate = re.fullmatch(
+            rf"(?P<question>.+?) (?P<clock>{CLOCK}) (?:on )?(?P<day>{DAY})(?P<length>{DURATION})",
+            text,
+            re.I,
+        )
+        if not alternate:
+            return None
+        text = "{question} {day} {clock}{length}".format_map(alternate.groupdict())
+        match = AVAILABLE.fullmatch(text)
+        if not match:
+            return None
     if match.re is BOOK:
         title = match["title"] or "Meeting"
         if title.startswith('"'):
@@ -235,7 +253,7 @@ def schedule_request(turn: Turn) -> SlotRequest | None:
     if relative in {"today", "tomorrow"}:
         begin, end = match.span(field)
         text = text[:begin] + _day(relative, turn.now.date()).isoformat() + text[end:]
-    return SlotRequest(text, guests, window, title)
+    return SlotRequest(text, guests, window, title, expires)
 
 
 def member_request(turn: Turn) -> re.Match[str] | None:
@@ -247,7 +265,7 @@ def inspection_request(turn: Turn) -> Action | None:
     text = command_text(turn.message).lower()
     explicit = re.fullmatch(
         r"show (?:(?P<history>(?:the )?history (?:of|for)) )?"
-        r"(?:(?:meeting|appointment) )?(?P<id>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})",
+        rf"(?:(?:meeting|appointment) )?(?P<id>{MEETING_ID})",
         text,
     )
     if explicit:
@@ -277,8 +295,28 @@ def inspection_request(turn: Turn) -> Action | None:
     return Action(tool, {"appointment_id": target})
 
 
-def cancel_request(turn: Turn) -> bool:
+def availability_question(turn: Turn) -> bool:
+    """Constrain obvious read requests even if we cannot parse their dates."""
+    text = command_text(turn.message).lower()
     return bool(
+        re.match(
+            r"(?:(?:am|is|are|do|does|would|will|when|what|where|how|check|can|could|might|should)\b.*\b"
+            r"(?:available|availability|free|can meet|be open)\b|(?:can|could|might|should|shall|may) (?:we|i|you) meet\b)",
+            text,
+        )
+    )
+
+
+def cancel_id(turn: Turn) -> str | None:
+    match = re.fullmatch(
+        rf"cancel (?:(?:meeting|appointment) )?({MEETING_ID})",
+        command_text(turn.message).lower(),
+    )
+    return match[1] if match else None
+
+
+def cancel_request(turn: Turn) -> bool:
+    return cancel_id(turn) is not None or bool(
         re.fullmatch(
             r"cancel (?:it|(?:that |the )?(?:meeting|appointment))",
             command_text(turn.message).lower(),
@@ -359,7 +397,7 @@ def guest_lookup(turn: Turn) -> Action | None:
     # can suggest a search string, never supply an ID or authorize a write.
     text = re.sub(r'"[^"]*"', "", name_key(turn.message))
     names = re.findall(
-        rf"\b(?:with|invite) ({NAME})(?=[.?!,]|$| (?:on |at |today\b|tomorrow\b|for ))",
+        rf"\b(?:with|invite) ({NAME})(?=[.?!,]|$| (?:on |at |today\b|tomorrow\b|for |and check\b))",
         text,
     )
     if len(names) == 1:

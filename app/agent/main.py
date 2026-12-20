@@ -98,7 +98,11 @@ async def failed(request: Request, exc: memory.ConversationError) -> JSONRespons
         "idempotency_conflict": (409, "This key belongs to another message."),
         "not_found": (404, "Conversation not found or expired."),
     }[exc.code]
-    return JSONResponse({"error": {"code": exc.code, "message": message}}, status_code=status)
+    return JSONResponse(
+        {"error": {"code": exc.code, "message": message}},
+        status_code=status,
+        headers={"Retry-After": str(int(memory.RENEW_INTERVAL))} if exc.code == "busy" else None,
+    )
 
 
 @api.post("/conversations", status_code=201, response_model=Conversation)
@@ -136,7 +140,7 @@ async def respond(
         return lease
     then = time.monotonic()
     try:
-        async with asyncio.timeout(60):
+        async with lease.keep_alive(60):
             reply, state = await runtime.run(
                 message=body.message,
                 history=lease.history,
@@ -151,6 +155,9 @@ async def respond(
                 record=lease.record,
                 stage=lease.stage,
             )
+    except memory.ConversationError:
+        # A fenced worker cannot close or modify the recovered turn.
+        raise
     except (Exception, asyncio.CancelledError) as exc:
         duration_ms = round(1000 * (time.monotonic() - then))
         if lease.write_possible or isinstance(exc, runtime.UnknownOutcome):

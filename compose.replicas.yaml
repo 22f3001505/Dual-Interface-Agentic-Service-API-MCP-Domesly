@@ -1,0 +1,10 @@
+# Test-only. Publish each replica on its own ephemeral loopback port.
+# Compose 2.24.4+ supports replacing the regular fixed ports with !override.
+x-replicated: &replicated
+  scale: 2
+  ports: !override ["127.0.0.1::8080"]
+
+services:
+  api: *replicated
+  agent: *replicated
+  mcp: *replicated

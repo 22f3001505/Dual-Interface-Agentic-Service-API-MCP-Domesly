@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.routing import Route
 
-from app import __version__, scheduling, schemas
+from app import __version__, audit_queue, scheduling, schemas
 from app.web import make_app
 
 # SDK warnings may interpolate untrusted tool names and Origin values.
@@ -156,5 +156,5 @@ transport = StreamableHTTPSessionManager(
         allowed_origins=[f"http://{host}:{_published_port}" for host in ("127.0.0.1", "localhost")],
     ),
 )
-app = make_app("mcp", transport=transport)
+app = make_app("mcp", transport=transport, maintenance=audit_queue.maintain)
 app.router.routes.append(Route("/mcp", endpoint=transport.asgi_app, name="mcp"))

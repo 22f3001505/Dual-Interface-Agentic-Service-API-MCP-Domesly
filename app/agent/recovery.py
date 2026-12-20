@@ -1,6 +1,5 @@
 """Reconcile a crashed agent's private checkpoint using only the MCP read interface."""
 
-import asyncio
 from time import monotonic
 from uuid import UUID, uuid5
 
@@ -8,7 +7,7 @@ from app.agent.client import RemoteTools, ToolUnavailable
 from app.agent.contracts import Rejected, verified
 from app.agent.memory import Recovery, unknown_reply
 from app.agent.providers import Action
-from app.agent.replies import render
+from app.agent.replies import ERRORS, render
 
 
 async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> None:
@@ -24,7 +23,7 @@ async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> Non
         mutation = Action(change.name, {**change.arguments, **key})
         try:
             async with (
-                asyncio.timeout(10),
+                lease.keep_alive(10),
                 RemoteTools(token, correlation_id, lease.conversation_id) as tools,
             ):
                 operation = verified(query, await tools.call(query), lease.actor)
@@ -32,7 +31,7 @@ async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> Non
                 raise ToolUnavailable
             snapshot = verified(mutation, {"ok": True, "data": operation["result"]}, lease.actor)
         except (Rejected, ToolUnavailable, TimeoutError) as exc:
-            error = type(exc).__name__
+            error = exc.code if isinstance(exc, Rejected) else type(exc).__name__
         else:
             await lease.finish(
                 render(mutation, snapshot),
@@ -44,8 +43,11 @@ async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> Non
                 recovered=True,
             )
             return
+    # The key survived retention, but its snapshot cannot verify the original
+    # target or result. Another status check would produce the same response.
+    reply = ERRORS[error] if error == "operation_expired" else unknown_reply(lease.id)
     await lease.finish(
-        unknown_reply(lease.id),
+        reply,
         {},
         "unknown",
         error=error,

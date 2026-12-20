@@ -35,7 +35,9 @@ def engine(role: Role) -> AsyncEngine:
         db = create_async_engine(
             database_url(role),
             pool_size=5,
-            max_overflow=3,
+            # Two replicas each of API and MCP can share a 24-connection
+            # PostgreSQL role. Leave four slots for migrations and probes.
+            max_overflow=3 if role == "agent" else 0,
             pool_timeout=5,
             pool_pre_ping=True,
             pool_recycle=1200,

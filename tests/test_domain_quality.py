@@ -284,6 +284,7 @@ async def test_validation_result_survives_fault_in_audit_writer(
         await asyncio.Event().wait()
         yield
 
+    monkeypatch.setattr(scheduling.audit_queue, "PATH", None)
     monkeypatch.setattr(scheduling, "_AUDIT_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(scheduling, "transaction", writer)
     request_id = uuid4()
@@ -302,6 +303,7 @@ async def test_validation_result_survives_fault_in_audit_writer(
     assert "private" not in log
     assert json.loads(log) == {
         "event": "audit_unavailable",
+        "queue": "disabled",
         "request_id": str(request_id),
         "source": "mcp",
         "tool": "find_users",

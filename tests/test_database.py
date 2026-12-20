@@ -158,3 +158,19 @@ async def test_postgres_owns_row_visibility_and_transaction_scope(
                 headers={"Idempotency-Key": str(uuid4())},
             )
         ).status_code == 200
+
+
+@pytest.mark.parametrize("role,service", [("agent", "api"), ("writer", "agent"), ("reader", "api")])
+def test_quotas_are_isolated_by_database_role(role, service):
+    result = sql(
+        role,
+        f"""
+        BEGIN;
+        SELECT set_config('domesly.actor_id', '00000000-0000-0000-0000-000000000001', true);
+        INSERT INTO request_budgets VALUES (domesly_actor(), '{service}', ARRAY[clock_timestamp()]);
+        ROLLBACK
+    """,
+    )
+    assert result.returncode and (
+        "row-level security" in result.stderr or "read-only" in result.stderr
+    )

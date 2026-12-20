@@ -14,6 +14,7 @@ from sqlalchemy import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app import audit_queue
 from app import repository as repo
 from app import schemas as s
 from app.db import transaction
@@ -45,28 +46,26 @@ class Audit:
     version: int | None = None
     changes: dict[str, Any] = field(default_factory=dict)
 
-    async def record(
-        self, conn: AsyncConnection, status: str, error_code: str | None = None
-    ) -> None:
-        # Only allowlisted transition fields enter the trail. Never copy a request,
-        # title, search term, exception text, member name or bearer token.
+    def fields(self) -> dict[str, Any]:
+        # Never copy a request, title, search term, exception text, member name or token.
+        return {
+            "id": uuid4(),
+            "tool": self.tool,
+            "actor_id": self.actor_id,
+            "request_id": self.request_id,
+            "correlation_id": self.correlation_id,
+            "conversation_id": self.conversation_id,
+            "source": self.source,
+            "operation_id": self.operation_id,
+            "appointment_id": self.appointment_id,
+            "version": self.version,
+            "duration_ms": round(1000 * (time.monotonic() - self.started)),
+        }
+
+    async def record(self, conn: AsyncConnection, status: str) -> None:
+        # Transition fields belong only to the mutation transaction.
         await conn.execute(
-            insert(audit_events).values(
-                id=uuid4(),
-                tool=self.tool,
-                actor_id=self.actor_id,
-                request_id=self.request_id,
-                correlation_id=self.correlation_id,
-                conversation_id=self.conversation_id,
-                source=self.source,
-                operation_id=self.operation_id,
-                appointment_id=self.appointment_id,
-                version=self.version,
-                changes=self.changes,
-                status=status,
-                error_code=error_code,
-                duration_ms=round(1000 * (time.monotonic() - self.started)),
-            )
+            insert(audit_events).values(**self.fields(), changes=self.changes, status=status)
         )
 
 
@@ -159,6 +158,18 @@ async def _change(
     await repo.revise(conn, current.id, **changes)
 
 
+def _snapshot(result: Any) -> s.Appointment:
+    # A claim and its result commit together. A visible key without its snapshot
+    # remains reserved after the operator's retention pass.
+    if result is None:
+        raise Rejected(
+            410,
+            "operation_expired",
+            "This operation committed. Its saved result expired. Check your calendar before acting.",
+        )
+    return s.Appointment.model_validate(result)
+
+
 async def _mutate(
     conn: AsyncConnection, audit: Audit, args: s.Book | s.ExistingMutation
 ) -> s.Appointment:
@@ -168,7 +179,7 @@ async def _mutate(
         prior = await repo.operation(conn, actor, args.operation_id)
         if not prior or prior["fingerprint"] != digest:
             raise Rejected(409, "idempotency_conflict", "Key already used for a different request.")
-        cached = s.Appointment.model_validate(prior["result"])
+        cached = _snapshot(prior["result"])
         audit.appointment_id, audit.version = cached.id, cached.version
         await audit.record(conn, "replayed")
         return cached
@@ -231,7 +242,7 @@ async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseMod
         row = await repo.operation(conn, actor, args.operation_id)
         if not row:
             raise Rejected(404, "not_found", "No committed operation with this ID.")
-        return s.Operation(status="committed", tool=row["tool"], result=row["result"])
+        return s.Operation(status="committed", tool=row["tool"], result=_snapshot(row["result"]))
     if isinstance(args, s.History):
         audit.version = await repo.visible_version(conn, args.appointment_id, actor)
         if audit.version is None:
@@ -248,19 +259,26 @@ async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseMod
     raise Rejected(422, "validation", "Unknown query.")
 
 
-async def _record_outcome(audit: Audit, status: str, error_code: str | None = None) -> None:
-    """Bound the separate audit attempt for reads and rolled-back requests."""
+async def _record_outcome(
+    audit: Audit, status: audit_queue.Status, error_code: str | None = None
+) -> None:
+    """Use one event ID across the direct write and any deferred retry."""
+    fields = audit.fields()
+    if status != "read":
+        fields["version"] = None
+    event = audit_queue.Outcome(**fields, status=status, error_code=error_code)
     try:
         async with (
             asyncio.timeout(_AUDIT_TIMEOUT_SECONDS),
             transaction("writer", audit.actor_id) as conn,
         ):
-            await audit.record(conn, status, error_code)
-    except (SQLAlchemyError, OSError):
+            await conn.execute(insert(audit_events).values(**event.model_dump(), changes={}))
+    except (SQLAlchemyError, OSError, asyncio.CancelledError) as exc:
         print(
             json.dumps(
                 {
                     "event": "audit_unavailable",
+                    "queue": await audit_queue.defer(event),
                     "request_id": str(audit.request_id),
                     "source": audit.source,
                     "tool": audit.tool,
@@ -269,6 +287,8 @@ async def _record_outcome(audit: Audit, status: str, error_code: str | None = No
                 }
             )
         )
+        if isinstance(exc, asyncio.CancelledError):
+            raise
 
 
 def _db_error(exc: Exception) -> Rejected:
@@ -331,7 +351,7 @@ async def execute(
         failure = _db_error(exc)
 
     # Record rejection only after the failed mutation transaction has rolled back.
-    status = "unknown" if failure.status == 503 else "rejected"
+    status: audit_queue.Status = "unknown" if failure.status == 503 else "rejected"
     await _record_outcome(audit, status, failure.code)
     return s.Result(
         ok=False,

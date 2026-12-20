@@ -3,7 +3,9 @@
 import asyncio
 import logging
 import os
-from dataclasses import dataclass
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
@@ -76,6 +78,8 @@ tool_runs = Table(
 
 TTL = timedelta(days=max(1, min(365, int(os.getenv("CONVERSATION_TTL_DAYS", "30")))))
 CONTEXT = max(2, min(40, int(os.getenv("CONTEXT_MESSAGES", "20"))))
+LEASE = timedelta(seconds=15)
+RENEW_INTERVAL = LEASE.total_seconds() / 3
 Data = dict[str, Any]
 
 
@@ -209,25 +213,76 @@ class Lease:
     deadline: datetime
     step: int = 0
     write_possible: bool = False
+    _gate: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False, compare=False)
 
     async def _lock(self, conn: AsyncConnection) -> datetime:
         # An expired worker must never append steps after recovery or override
         # a reply. Recovery keeps the same turn ID but has a different deadline.
         c = conversations.c
-        locked_at = await conn.scalar(
-            select(func.clock_timestamp())
-            .select_from(conversations)
+        owner = (
+            select(c.id)
             .where(
                 c.id == self.conversation_id,
                 c.active_turn == self.id,
                 c.lease_until == self.deadline,
-                c.lease_until > func.clock_timestamp(),
             )
             .with_for_update()
+            .subquery()
         )
-        if not isinstance(locked_at, datetime):
+        # Read the database clock after obtaining the row lock. A worker can
+        # expire while queued behind a competing transaction.
+        locked_at = await conn.scalar(select(func.clock_timestamp()).select_from(owner))
+        if not isinstance(locked_at, datetime) or locked_at >= self.deadline:
             raise ConversationError("lease_lost")
         return locked_at
+
+    async def renew(self) -> None:
+        # Serialize with record, stage and finish until the new fencing value
+        # is committed and published to this worker.
+        async with self._gate:
+            async with transaction("agent", self.actor) as conn:
+                deadline = await self._lock(conn) + LEASE
+                await conn.execute(
+                    update(conversations)
+                    .where(conversations.c.id == self.conversation_id)
+                    .values(lease_until=deadline)
+                )
+            self.deadline = deadline
+
+    async def _heartbeat(self, stopped: asyncio.Event, until: float) -> None:
+        while not stopped.is_set():
+            try:
+                async with asyncio.timeout(RENEW_INTERVAL):
+                    await stopped.wait()
+                return
+            except TimeoutError:
+                pass
+            # A transport that swallows cancellation cannot hold the turn forever.
+            if asyncio.get_running_loop().time() >= until:
+                return
+            try:
+                async with asyncio.timeout_at(min(until, asyncio.get_running_loop().time() + 3)):
+                    await self.renew()
+            except ConversationError:
+                # Ownership was lost. Every checkpoint still verifies the fence.
+                return
+            except (SQLAlchemyError, OSError) as exc:
+                logging.getLogger(__name__).warning(
+                    "Turn renewal deferred (%s)", type(exc).__name__
+                )
+
+    @asynccontextmanager
+    async def keep_alive(self, seconds: float) -> AsyncIterator[None]:
+        """Give execution and its heartbeat a common monotonic deadline."""
+        until = asyncio.get_running_loop().time() + seconds
+        stopped = asyncio.Event()
+        task = asyncio.create_task(self._heartbeat(stopped, until))
+        try:
+            async with asyncio.timeout_at(until):
+                yield
+        finally:
+            stopped.set()
+            await task
 
     async def stage(self, action: Action) -> None:
         """Persist exact private intent before the MCP write leaves the process."""
@@ -235,7 +290,7 @@ class Lease:
         if args.pop("operation_id") != str(uuid5(self.id, "mutation")):
             raise ValueError("Unexpected operation key")
         change = Change(name=action.name, arguments=args)
-        async with transaction("agent", self.actor) as conn:
+        async with self._gate, transaction("agent", self.actor) as conn:
             await self._lock(conn)
             await conn.execute(
                 update(conversations)
@@ -251,7 +306,7 @@ class Lease:
         )
 
     async def record(self, event: Data) -> None:
-        async with transaction("agent", self.actor) as conn:
+        async with self._gate, transaction("agent", self.actor) as conn:
             await self._lock(conn)
             await self._append(conn, event)
         self.step += 1
@@ -290,6 +345,8 @@ class Lease:
             summary = "Recovered interrupted turn before any change was submitted"
         elif recovered and status == "completed":
             summary = "Recovered verified operation and saved reply"
+        elif recovered and error == "operation_expired":
+            summary = "The saved operation result expired before verification"
         terminal: Data = dict(
             tool="agent",
             status=status,
@@ -303,7 +360,7 @@ class Lease:
             if self.write_possible:
                 terminal["operation_id"] = str(uuid5(self.id, "mutation"))
 
-        async with transaction("agent", self.actor) as conn:
+        async with self._gate, transaction("agent", self.actor) as conn:
             locked_at = await self._lock(conn)
             # Start a new preview's five minutes when saving the reply. Time
             # spent waiting for a model must not consume the approval window.
@@ -326,7 +383,7 @@ class Lease:
                     in_flight=None,
                     lease_until=None,
                     active_turn=None,
-                    expires_at=datetime.now(UTC) + TTL,
+                    expires_at=locked_at + TTL,
                 )
             )
         return dict(turn_id=self.id, reply=reply, status=status, proposal_id=proposal_id)
@@ -345,7 +402,7 @@ def unknown_reply(turn_id: UUID) -> str:
 async def _reclaim(conn: AsyncConnection, row: Data, now: datetime) -> Recovery:
     """Fence the old worker before releasing the DB connection for reconciliation."""
     prior = row["active_turn"]
-    deadline = now + timedelta(seconds=30)
+    deadline = now + LEASE
     step = await conn.scalar(select(func.max(tool_runs.c.step)).where(tool_runs.c.turn_id == prior))
     await conn.execute(
         update(conversations).where(conversations.c.id == row["id"]).values(lease_until=deadline)
@@ -412,7 +469,7 @@ async def reserve(
             for m in messages
             if m["status"] == "completed"
         ]
-        deadline = now + timedelta(seconds=90)
+        deadline = now + LEASE
         await conn.execute(
             insert(turns).values(
                 id=tid,

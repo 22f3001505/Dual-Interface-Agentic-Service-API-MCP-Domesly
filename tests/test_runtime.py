@@ -563,11 +563,13 @@ async def test_missing_date_or_time_followup(request_text, clarification):
 async def test_booking_draft_survives_separate_date_and_time_without_history():
     client = Stub(ok({"users": [RAHUL]}), ok({"available": True}), ok(MEETING))
     initial = turn("Book a meeting with Rahul.")
+    initial.now = NOW.replace(hour=23, minute=58)
     assert await client.agent().execute(initial) == QUESTIONS["date_time"]
     day = turn("Tomorrow", initial.state.copy())
+    day.now = initial.now + timedelta(minutes=1)
     assert await client.agent().execute(day) == QUESTIONS["date_time"]
     clock = turn("10 AM", day.state.copy())
-    clock.now += timedelta(days=1)
+    clock.now = day.now + timedelta(minutes=2)
     assert "booked" in await client.agent().execute(clock)
     assert [call.name for call in client.calls] == [
         "find_users",
@@ -822,7 +824,7 @@ async def test_live_guest_cannot_disappear_between_availability_and_preview(outc
         assert reply == QUESTIONS["member"] and "pending_action" not in request.state
     for f in _functions(CATALOG):
         if f["function"]["name"] in {"book_appointment", "check_availability"}:
-            assert "member_ids" in f["function"]["parameters"]["required"]
+            assert "guest_names" in f["function"]["parameters"]["required"]
             assert "member_ids" not in CATALOG[f["function"]["name"]].inputSchema["required"]
 
 
@@ -1435,3 +1437,179 @@ async def test_clarification_never_guesses_a_guest_to_look_up(message):
     planner = Script(Action("clarify", {"topic": "member"}))
     assert await client.agent(planner).execute(request) == QUESTIONS["member"]
     assert not client.calls
+
+
+@pytest.mark.parametrize("delay", [300, 86400, None])
+@pytest.mark.parametrize(
+    "prompt,reply",
+    [
+        ("Book a meeting with Bob tomorrow at 10 AM", "Rahul"),
+        ("Book a meeting tomorrow", "10 AM"),
+        ("Is Rahul free tomorrow?", "10 AM"),
+    ],
+)
+async def test_expired_schedule_draft_cannot_be_resumed(prompt, reply, delay):
+    first = turn(prompt)
+    client = Stub(ok({"users": []}))
+    await client.agent().execute(first)
+    saved = ConversationState.model_validate(first.state).as_data()
+    assert saved["schedule_expires"] == NOW.timestamp() + 300
+    if delay is None:
+        saved.pop("schedule_expires")
+    follow = turn(reply, saved)
+    follow.now += timedelta(seconds=delay or 10)
+    client = Stub()
+    assert await client.agent().execute(follow) == QUESTIONS["intent"]
+    assert not client.calls and "pending_action" not in follow.state
+    assert "schedule_expires" not in follow.state
+
+
+async def test_schedule_clarification_does_not_extend_deadline():
+    client = Stub()
+    start = turn("Book a call with Rahul")
+    await client.agent().execute(start)
+    follow = turn("Tomorrow", start.state)
+    follow.now += timedelta(seconds=299)
+    assert await client.agent().execute(follow) == QUESTIONS["date_time"]
+    assert follow.state["schedule_expires"] == start.state["schedule_expires"]
+    last = turn("10 AM", follow.state)
+    last.now += timedelta(seconds=301)
+    assert await client.agent().execute(last) == QUESTIONS["intent"]
+    assert not client.calls
+
+
+@pytest.mark.parametrize("message", ["Add Priya", "Cancel it"])
+async def test_internal_read_cannot_replace_the_version_the_user_saw(message):
+    req = turn(message, REFERENCE)
+    client = Stub(ok({**MEETING, "version": 5}))
+    planner = Script(Action("get_appointment", {"appointment_id": MEETING["id"]}))
+    assert await client.agent(planner).execute(req) == ERRORS["version_conflict"]
+    assert len(client.calls) == 1 and "pending_action" not in req.state
+
+
+@pytest.mark.parametrize("names", [["Rahul", "RAHUL"], ["Rah"], ["Priya"], [], ["Rahul"]])
+async def test_name_based_booking_requires_a_complete_exact_directory_match(names):
+    args = {k: MEETING[k] for k in ("start_at", "end_at", "timezone", "title")}
+    request = turn("Book a meeting with Rahul tomorrow at 10 AM")
+    planner = Script(Action("book_appointment", {**args, "guest_names": names}))
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}))
+    reply = await client.agent(planner).execute(request)
+    if names == ["Rahul"]:
+        assert "with Rahul" in reply
+        assert request.state["pending_action"]["arguments"]["member_ids"] == [RAHUL["id"]]
+        assert [a.name for a in client.calls] == ["find_users", "check_availability"]
+    else:
+        assert reply == QUESTIONS["member"]
+        assert "pending_action" not in request.state
+        assert all(a.name == "find_users" for a in client.calls)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"guest_names": "Rahul"},
+        {"guest_names": [""]},
+        {"guest_names": [1]},
+        {"guest_names": ["Rahul"] * 5},
+        {"guest_names": [], "member_ids": [RAHUL["id"]]},
+        {"guest_names": [], "operation_id": str(uuid4())},
+    ],
+)
+async def test_reject_invalid_guest_plans_before_directory_io(fields):
+    planner = Script(Action("book_appointment", fields))
+    client = Stub()
+    assert await client.agent(planner).execute(turn(BOOK)) == ERRORS["invalid"]
+    assert not client.calls
+
+
+async def test_live_checked_window_only_accepts_a_title(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "unit")
+    monkeypatch.setenv("LLM_API_KEY", "unit")
+    requests = []
+    args = {k: MEETING[k] for k in ("start_at", "end_at", "timezone")}
+    steps = iter(
+        [
+            Action("check_availability", {**args, "guest_names": ["Rahul"]}),
+            Action("book_appointment", {"title": "Review"}),
+        ]
+    )
+
+    async def respond(request):
+        requests.append(json.loads(request.content))
+        call = next(steps)
+        fn = {"name": call.name, "arguments": json.dumps(call.arguments)}
+        message = {"tool_calls": [{"type": "function", "function": fn}]}
+        return httpx.Response(
+            200, json={"choices": [{"finish_reason": "tool_calls", "message": message}]}
+        )
+
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        req = turn('Arrange "Review" with Rahul. Check first.')
+        reply = await client.agent(LiveProvider(http)).execute(req)
+    assert "Review" in reply and "Rahul" in reply
+    assert req.state["pending_action"]["arguments"] == {
+        **args,
+        "member_ids": [RAHUL["id"]],
+        "title": "Review",
+    }
+    assert [call.name for call in client.calls] == ["find_users", "check_availability"]
+    second = {f["function"]["name"]: f["function"]["parameters"] for f in requests[1]["tools"]}
+    assert second.keys() == {"book_appointment", "answer", "clarify"}
+    assert second["book_appointment"]["properties"].keys() == {"title"}
+
+
+@pytest.mark.parametrize(
+    "message, tool", [("Show it", "get_appointment"), ("Who is attending?", "list_meeting_members")]
+)
+async def test_verified_read_needs_no_inference(message, tool):
+    client = Stub(ok(MEETING if tool == "get_appointment" else {"members": MEETING["members"]}))
+    result = await client.agent(LiveProvider()).execute(turn(message, REFERENCE))
+    assert "Rahul" in result
+    assert client.calls == [Action(tool, {"appointment_id": MEETING["id"]})]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Am I free at 10 AM tomorrow?",
+        "When would Rahul be available next Tuesday?",
+        "Do I have any free time tomorrow at 10 AM?",
+        "Could we meet tomorrow at 10 AM?",
+        "Check availability from 10 until noon.",
+    ],
+)
+async def test_plain_availability_never_offers_a_booking_even_with_an_unparsed_date(message):
+    client = Stub()
+    args = {k: MEETING[k] for k in ("start_at", "end_at", "timezone", "title")}
+    planner = Script(Action("book_appointment", args))
+    request = turn(message, REFERENCE)
+    reply = await client.agent(planner).execute(request)
+    assert "yes or no" not in reply and "pending_action" not in request.state
+    assert not client.calls
+    assert set(planner.choose.await_args.args[1]) == {"check_availability", "find_users"}
+
+
+async def test_clock_first_availability_keeps_duration_and_guest():
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}))
+    prompt = turn("Is Rahul free at 10 AM tomorrow for 45 minutes?")
+    reply = await client.agent().execute(prompt)
+    assert "available for you and Rahul" in reply
+    assert client.calls[-1].arguments["end_at"] == "2030-05-07T10:45:00+05:30"
+
+
+async def test_explicit_cancel_without_prior_focus_only_allows_the_given_target():
+    client = Stub(ok(MEETING))
+    prompt = turn(f"Cancel meeting {MEETING['id']}")
+    assert "Cancel" in await client.agent().execute(prompt)
+    assert prompt.state["pending_action"]["arguments"]["appointment_id"] == MEETING["id"]
+    assert [a.name for a in client.calls] == ["get_appointment"]
+    for action in (
+        Action("reschedule_appointment", {}),
+        Action("cancel_appointment", {"appointment_id": str(uuid4())}),
+    ):
+        client = Stub()
+        prompt = turn(f"Cancel {MEETING['id']}", REFERENCE)
+        reply = await client.agent(Script(action)).execute(prompt)
+        assert reply in (QUESTIONS["intent"], QUESTIONS["appointment"])
+        assert not client.calls and "pending_action" not in prompt.state

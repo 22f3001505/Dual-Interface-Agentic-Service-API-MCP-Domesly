@@ -43,7 +43,8 @@ def router() -> APIRouter:
         prefix="/api/v1",
         dependencies=[Depends(HTTPBearer(auto_error=False))],
         responses={
-            status: {"model": Failure} for status in (401, 403, 404, 405, 409, 413, 422, 429, 503)
+            status: {"model": Failure}
+            for status in (401, 403, 404, 405, 409, 410, 413, 422, 429, 503)
         },
     )
 

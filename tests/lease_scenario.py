@@ -17,36 +17,67 @@ async def exercise(cid):
     actor = USERS["Sam"]
     key = uuid4()
     args = (actor, cid, key, "hello", uuid4(), uuid4())
+    # Keep real clock, SQL and actor fencing. Shorten both timers solely in
+    # this disposable subprocess so the test exercises a full expiry cycle.
+    assert memory.LEASE == timedelta(seconds=15) and memory.RENEW_INTERVAL == 5
+    memory.LEASE = timedelta(seconds=3)
+    memory.RENEW_INTERVAL = 0.5
+
+    async def wait_past(deadline):
+        async with db.transaction("agent", actor) as conn:
+            now = await conn.scalar(select(func.clock_timestamp()))
+        await asyncio.sleep(max(0, (deadline - now).total_seconds()) + 0.1)
+
     old = await memory.reserve(*args)
     assert not old.write_possible
+    initial = old.deadline
+    async with old.keep_alive(60):
+        await wait_past(initial)
+        assert old.deadline > initial
+        try:
+            await memory.reserve(*args)
+        except memory.ConversationError as exc:
+            assert exc.code == "busy"
+        else:
+            raise AssertionError("Healthy worker lost its turn during model inference")
+        await asyncio.gather(old.renew(), old.record({"status": "selected"}))
+
     target = str(uuid4())
-    await old.stage(
-        Action(
-            "cancel_appointment",
-            {
-                "appointment_id": target,
-                "expected_version": 1,
-                "operation_id": str(uuid5(old.id, "mutation")),
-            },
-        )
+    action = Action(
+        "cancel_appointment",
+        {
+            "appointment_id": target,
+            "expected_version": 1,
+            "operation_id": str(uuid5(old.id, "mutation")),
+        },
     )
+    await old.stage(action)
     assert old.write_possible
-    async with db.transaction("agent", actor) as conn:
-        await conn.execute(
-            update(memory.conversations)
-            .where(memory.conversations.c.id == cid)
-            .values(lease_until=func.now() - timedelta(seconds=1))
-        )
+    await wait_past(old.deadline)
+    try:
+        await old.renew()
+    except memory.ConversationError as exc:
+        assert exc.code == "lease_lost"
+    else:
+        raise AssertionError("Expired worker was able to renew")
+
     recovered = await memory.reserve(*args)
     assert recovered.change.arguments["appointment_id"] == target
-    for task in (old.record({"status": "late"}), old.finish("late", {}, duration_ms=1)):
+    assert recovered.lease.step == 1
+    for task in (
+        old.renew(),
+        old.record({"status": "late"}),
+        old.stage(action),
+        old.finish("late", {}, duration_ms=1),
+    ):
         try:
             await task
         except memory.ConversationError as exc:
             assert exc.code == "lease_lost"
         else:
             raise AssertionError("Stale worker retained write access")
-    await recovered.lease.finish("unknown", {}, "unknown", duration_ms=1, recovered=True)
+    result = await recovered.lease.finish("unknown", {}, "unknown", duration_ms=1, recovered=True)
+    assert await memory.reserve(*args) == result
 
     # Simulate a preview planned 45s earlier. A replay keeps the saved expiry.
     preview_args = (actor, cid, uuid4(), "Cancel it", uuid4(), uuid4())

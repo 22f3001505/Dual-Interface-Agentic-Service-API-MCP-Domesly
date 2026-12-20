@@ -16,6 +16,10 @@ fi
 export API_PORT=${TEST_API_PORT:-18000} MCP_PORT=${TEST_MCP_PORT:-18001} AGENT_PORT=${TEST_AGENT_PORT:-18002}
 export COMPOSE_PROJECT_NAME="domesly-check-$(python -c 'import uuid;print(uuid.uuid4().hex[:10])')"
 case "${1:-}" in
+    --benchmark-replicas)
+        export COMPOSE_FILE=compose.yaml:compose.replicas.yaml
+        export DOMESLY_LOAD_SECONDS=${DOMESLY_LOAD_SECONDS:-180}
+        ;;
     --benchmark|--benchmark-live|--benchmark-history)
         # Keep coverage tracing and previous test records out of latency samples.
         export COMPOSE_FILE=compose.yaml
@@ -30,7 +34,7 @@ case "${1:-}" in
         # Writable by the unprivileged container UID. Files contain only execution counts.
         chmod 0777 "$REPORTS"
         ;;
-    *) echo "Usage: scripts/check.sh [--benchmark|--benchmark-live|--benchmark-history]" >&2; exit 2 ;;
+    *) echo "Usage: scripts/check.sh [--benchmark|--benchmark-live|--benchmark-history|--benchmark-replicas]" >&2; exit 2 ;;
 esac
 cleanup() {
     status=$?
@@ -52,21 +56,25 @@ if [ "${1:-}" = "--benchmark-history" ]; then
     exit 0
 fi
 if [ -z "$WORK" ]; then
-    python -m scripts.load_check
+    if [ "${1:-}" = "--benchmark-replicas" ]; then
+        python -m scripts.load_check --replicas
+    else
+        python -m scripts.load_check
+    fi
     exit 0
 fi
 coverage run -m pytest -q
-# Give the standalone demo its own per-process request budget. Keep all
-# PostgreSQL state and the same rate limits as the application.
-docker compose restart agent
-docker compose up -d --wait --wait-timeout 120
+# Keep independent workload phases from consuming each other's rolling budgets.
+# Only the disposable PostgreSQL project is eligible for this test reset.
+reset_test_budgets() {
+    python -c 'from scripts.recovery import admin_sql
+admin_sql("DELETE FROM request_budgets")'
+}
+reset_test_budgets
 python scripts/demo.py --restart
 python scripts/recovery.py
 if [ "${DOMESLY_LOAD_SECONDS:-0}" -gt 0 ]; then
-    # The failure tests deliberately use a large fraction of one actor's
-    # per-minute allowance. Start fresh per-process counters before measuring.
-    docker compose restart agent mcp api
-    docker compose up -d --wait --wait-timeout 120
+    reset_test_budgets
     python -m scripts.load_check
 fi
 docker compose stop agent mcp api

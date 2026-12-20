@@ -5,7 +5,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -74,6 +74,25 @@ def exercise_dependency(
     )
 
 
+def verify_deferred_audit(client: httpx.Client, target: str, outcomes: dict[UUID, str]) -> None:
+    """After replacing the API container, both health and durable audit must recover."""
+    ids = ", ".join(f"'{key}'" for key in outcomes)
+    query = (
+        f"SELECT request_id, status FROM audit_events WHERE request_id IN ({ids}) "
+        "AND changes = '{}'::jsonb"
+    )
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        records = admin_sql(query).splitlines()
+        if len(records) >= len(outcomes):
+            assert sorted(records) == sorted(f"{key}|{value}" for key, value in outcomes.items())
+            if client.get(target + "/health/ready").status_code == 200:
+                print("Deferred read, rejection and failure audits survived API replacement.")
+                return
+        time.sleep(0.5)
+    raise SystemExit("Writer readiness or deferred audit did not recover after API replacement.")
+
+
 def exercise_reader(
     client: httpx.Client, target: str, headers: dict[str, str]
 ) -> Callable[[], str]:
@@ -96,10 +115,25 @@ def exercise_reader(
         read = client.get(target + "/api/v1/users", headers=headers, params={"query": "Rahul"})
         assert read.status_code == 200, read.text
         assert any(person["name"] == "Rahul" for person in read.json()["users"])
+        missing = client.get(f"{url}/{uuid4()}", headers=headers)
+        assert missing.status_code == 404, missing.text
         write = client.post(url, headers=operation, json=appointment)
         assert write.status_code == 503, write.text
+        outcomes = {
+            UUID(read.headers["X-Request-ID"]): "read",
+            UUID(missing.headers["X-Request-ID"]): "rejected",
+            UUID(write.headers["X-Request-ID"]): "unknown",
+        }
+        assert len(outcomes) == 3
+        # Replace the process and filesystem while the writer is still offline.
+        subprocess.run(
+            ["docker", "compose", "up", "-d", "--no-deps", "--force-recreate", "api"],
+            check=True,
+            timeout=120,
+        )
     finally:
         admin_sql("ALTER ROLE writer LOGIN")
+    verify_deferred_audit(client, target, outcomes)
     assert (
         int(admin_sql("SELECT count(*) FROM appointments WHERE title = 'Writer outage canary'"))
         == 0

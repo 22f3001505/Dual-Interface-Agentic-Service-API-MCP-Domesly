@@ -1,5 +1,6 @@
 """Run mixed scheduling contention and agent reads in a disposable Compose project."""
 
+import argparse
 import asyncio
 import os
 import re
@@ -17,6 +18,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.identity import USERS
+from scripts import replica_check
 from scripts.calendar_benchmark import (
     HISTORY,
     database_metrics,
@@ -97,27 +99,32 @@ class Usage:
 
 def record_sample(line: str, usage: dict[str, Usage]) -> None:
     # Ignore terminal escape sequences and the CLI's initial 0B / 0B placeholders.
-    match = re.search(r"-(\w+)-\d+\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)([A-Za-z]+)\s+/", line)
+    match = re.search(r"-(\w+)-(\d+)\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)([A-Za-z]+)\s+/", line)
     if not match:
         return
-    service, cpu, memory, unit = match.groups()
+    service, number, cpu, memory, unit = match.groups()
+    if number != "1":
+        service += f"-{number}"
     if service in usage and unit in MEMORY_UNITS and float(memory) > 0:
         usage[service].cpu.append(float(cpu))
         usage[service].memory.append(float(memory) * MEMORY_UNITS[unit] / 1024**2)
 
 
 @asynccontextmanager
-async def monitor() -> AsyncIterator[dict[str, Usage]]:
+async def monitor(*, replicas: bool = False) -> AsyncIterator[dict[str, Usage]]:
     """Stream only this project's containers through a single read-only Docker CLI."""
     usage = {service: Usage() for service in SERVICES}
+    if replicas:
+        usage.update({f"{name}-2": Usage() for name in SERVICES if name != "postgres"})
     project = os.environ["COMPOSE_PROJECT_NAME"]
+    names = [name if name.endswith("-2") else f"{name}-1" for name in usage]
     try:
         process = await asyncio.create_subprocess_exec(
             "docker",
             "stats",
             "--format",
             "{{.Name}} {{.CPUPerc}} {{.MemUsage}}",
-            *(f"{project}-{service}-1" for service in SERVICES),
+            *(f"{project}-{name}" for name in names),
             stdout=asyncio.subprocess.PIPE,
         )
     except OSError:
@@ -178,12 +185,19 @@ def batch_budget(lanes: int) -> int:
     return min(40, 599 // (4 * lanes))
 
 
-async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
+async def main(
+    seconds: int, lanes: int = 4, interval_ms: int = 2000, *, replicas: bool = False
+) -> None:
     require_disposable()
     if not 2 <= seconds <= 1800 or not 1 <= lanes <= 5 or not 0 <= interval_ms <= 2000:
         raise SystemExit("Use 2–1800 seconds, 1–5 lanes and an interval of 0–2000 ms.")
-    api = f"http://127.0.0.1:{os.environ['API_PORT']}/api/v1"
-    agent = f"http://127.0.0.1:{os.environ['AGENT_PORT']}/api/v1"
+    if replicas:
+        apis = replica_check.endpoints("api")
+        agents = replica_check.endpoints("agent")
+    else:
+        api = f"http://127.0.0.1:{os.environ['API_PORT']}/api/v1"
+        agent = f"http://127.0.0.1:{os.environ['AGENT_PORT']}/api/v1"
+        apis, agents = (api, api), (agent, agent)
     people = credentials()
     scheduling: list[float] = []
     conversation: list[float] = []
@@ -194,31 +208,38 @@ async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
     async with httpx.AsyncClient(
         limits=httpx.Limits(max_connections=16), timeout=12, trust_env=False
     ) as client:
-        pages = await page_timings(client, api, people[PEOPLE.index("Priya")])
-        mcp = f"http://127.0.0.1:{os.environ['MCP_PORT']}/mcp"
-        pages["MCP cursor"] = await mcp_page_timings(mcp, people[PEOPLE.index("Priya")])
-        for name, timings in pages.items():
-            print(f"10k calendar page ({name}):", latency(timings), flush=True)
+        if replicas:
+            await replica_check.verify_mcp_replay(people[0])
+        else:
+            pages = await page_timings(client, apis[0], people[PEOPLE.index("Priya")])
+            mcp = f"http://127.0.0.1:{os.environ['MCP_PORT']}/mcp"
+            pages["MCP cursor"] = await mcp_page_timings(mcp, people[PEOPLE.index("Priya")])
+            for name, timings in pages.items():
+                print(f"10k calendar page ({name}):", latency(timings), flush=True)
         # Avoid crossing local midnight during a bounded run.
         zone = ZoneInfo("UTC" if datetime.now(UTC).hour < 22 else "Asia/Kolkata")
-        appointments = await private_calendars(client, api, people, zone)
+        appointments = await private_calendars(client, apis[0], people, zone)
         before = database_metrics()
 
         async def race(offset: int) -> None:
+            # Alternate pairs in the fixed-rate test. Even a perpetual winner
+            # uses at most 2 races x 4 requests x 60 bursts per minute.
+            pair = 2 if replicas and offset % 2 else 0
+            organizers = people[pair : pair + 2]
             begins = start + timedelta(hours=offset)
             args = {
                 "title": f"Contended slot {offset}",
                 "start_at": begins.isoformat(),
                 "end_at": (begins + timedelta(minutes=30)).isoformat(),
                 "timezone": "UTC",
-                "member_ids": [str(USERS["Priya"])],
+                "member_ids": [str(USERS[PEOPLE[2 - pair]])],
             }
-            operations = [person | key() for person in people[:2]]
+            operations = [person | key() for person in organizers]
             began = monotonic()
             responses = await asyncio.gather(
                 *(
                     requests.measure(client.post(api + "/appointments", json=args, headers=headers))
-                    for headers in operations
+                    for api, headers in zip(apis, operations, strict=True)
                 )
             )
             assert sorted(r.status_code for r in responses) == [201, 409], [
@@ -227,17 +248,19 @@ async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
             winner = 0 if responses[0].status_code == 201 else 1
             booked, conflict = responses[winner], responses[1 - winner]
             assert conflict.json()["error"]["code"] == "conflict", conflict.text
-            path = api + "/appointments/" + booked.json()["id"]
+            # Replay the winning operation on the opposite replica.
+            peer = apis[1 - winner]
+            path = peer + "/appointments/" + booked.json()["id"]
             replay, lookup = await asyncio.gather(
                 requests.measure(
-                    client.post(api + "/appointments", json=args, headers=operations[winner])
+                    client.post(peer + "/appointments", json=args, headers=operations[winner])
                 ),
-                requests.measure(client.get(path, headers=people[winner])),
+                requests.measure(client.get(path, headers=organizers[winner])),
             )
             assert replay.status_code == 201 and replay.json() == booked.json(), replay.text
             assert lookup.status_code == 200 and lookup.json() == booked.json(), lookup.text
             cancelled = await requests.measure(
-                client.post(path + "/cancel", headers=people[winner] | key())
+                client.post(path + "/cancel", headers=organizers[winner] | key())
             )
             assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
             scheduling.append((monotonic() - began) * 1000)
@@ -245,17 +268,21 @@ async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
         async def inspect_calendar(index: int) -> None:
             actor = index % len(people)
             headers = people[actor]
+            agent, peer = agents if index % 2 == 0 else agents[::-1]
             began = monotonic()
             created = await requests.measure(
                 client.post(agent + "/conversations", headers=headers, json={"timezone": zone.key})
             )
             assert created.status_code == 201, created.text
-            path = agent + "/conversations/" + created.json()["id"] + "/messages"
+            path = "/conversations/" + created.json()["id"] + "/messages"
 
-            async def ask(message: str) -> str:
+            async def ask(target: str, message: str) -> str:
                 reply = await requests.measure(
                     client.post(
-                        path, headers=headers | key(), json={"message": message}, timeout=65
+                        target + path,
+                        headers=headers | key(),
+                        json={"message": message},
+                        timeout=65,
                     )
                 )
                 assert reply.status_code == 200 and reply.json()["status"] == "completed", (
@@ -263,13 +290,12 @@ async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
                 )
                 return str(reply.json()["reply"])
 
-            listing = await ask("List my appointments tomorrow.")
-            roster = await ask("Who is attending?")
+            listing = await ask(peer, "List my appointments tomorrow.")
+            roster = await ask(agent, "Who is attending?")
             verify_calendar(PEOPLE[actor], appointments[actor], listing, roster)
             conversation.append((monotonic() - began) * 1000)
 
-        async with monitor() as usage:
-            t0 = monotonic()
+        async def paced_batches() -> None:
             batch = 0
             report_at = t0 + 30
             completed: deque[float] = deque(maxlen=batch_budget(lanes))
@@ -302,18 +328,27 @@ async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
                         flush=True,
                     )
                     report_at = monotonic() + 30
+            print(f"Wait for rolling quota: {quota_wait:.2f}s included in elapsed time.")
+
+        async with monitor(replicas=replicas) as usage:
+            t0 = monotonic()
+            if replicas:
+                await replica_check.fixed_arrivals(seconds, race, inspect_calendar)
+                assert (len(scheduling), len(conversation)) == (seconds * 4, seconds)
+            else:
+                await paced_batches()
             elapsed = monotonic() - t0
 
     metrics = verify_metrics(before, database_metrics(), len(scheduling), len(conversation))
     print("Database outcomes:", metrics)
-    print(f"Wait for rolling quota: {quota_wait:.2f}s included in elapsed time.")
     assert len(requests.rest) == len(scheduling) * 5
     assert len(requests.agent) == len(conversation) * 3
     total = len(requests.rest) + len(requests.agent)
+    mode = "2 replicas per adapter" if replicas else f"{lanes} race lanes and two agent lanes"
     print(
         f"Mixed load: {len(scheduling)} contested slots, {len(conversation)} agent workflows, "
         f"{total} public requests in {elapsed:.1f}s ({total / elapsed:.2f} req/s). "
-        f"{lanes} race lanes and two agent lanes, peak {requests.peak} requests in flight. "
+        f"{mode}, peak {requests.peak} requests in flight. "
         f"Every race had one winner. Zero unexpected failures."
     )
     print("REST workflows:", latency(scheduling))
@@ -326,13 +361,18 @@ async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
     if all(samples.cpu for samples in usage.values()):
         combined = sum(statistics.fmean(samples.cpu) for samples in usage.values())
         print(f"Sum of service CPU means: {combined:.2f}%")
+    if replicas:
+        await replica_check.verify_agent_limit(agents, people[0])
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--replicas", action="store_true")
     asyncio.run(
         main(
             int(os.getenv("DOMESLY_LOAD_SECONDS", "60")),
             int(os.getenv("DOMESLY_LOAD_LANES", "4")),
             int(os.getenv("DOMESLY_LOAD_INTERVAL_MS", "2000")),
+            replicas=parser.parse_args().replicas,
         )
     )

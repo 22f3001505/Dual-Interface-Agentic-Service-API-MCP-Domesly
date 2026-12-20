@@ -43,7 +43,18 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
         assert headers["Authorization"].split()[1] not in request.content.decode()
         body = json.loads(request.content)
         functions = {item["function"]["name"] for item in body["tools"]}
-        assert {"find_users", "check_availability", "book_appointment"} <= functions
+        if len(calls) < 2:
+            assert {"find_users", "check_availability", "book_appointment"} <= functions
+        else:
+            # A positive roster check binds the exact guest IDs and time on the server.
+            assert functions == {"book_appointment", "clarify", "answer"}
+            proposal = next(
+                item["function"]
+                for item in body["tools"]
+                if item["function"]["name"] == "book_appointment"
+            )
+            assert proposal["parameters"]["required"] == ["title"]
+            assert set(proposal["parameters"]["properties"]) == {"title"}
         assert "get_operation_status" not in functions
         last = body["messages"][-1]
         if not calls:
@@ -56,7 +67,7 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
                 name, args = "check_availability", window
             else:
                 assert observation == {"available": True}
-                name, args = "book_appointment", dict(window, title="Contract test")
+                name, args = "book_appointment", {"title": "Contract test"}
         calls.append(name)
         tool_call = {"type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
         choice = {"finish_reason": "tool_calls", "message": {"tool_calls": [tool_call]}}
@@ -116,6 +127,9 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
         path = "appointments/" + state["last_appointment_id"]
         snapshot = (await api.get(path)).json()
         assert {m["name"] for m in snapshot["members"]} == {"Alice", "Rahul"}
+        assert snapshot["title"] == "Contract test"
+        assert datetime.fromisoformat(snapshot["start_at"]) == start
+        assert datetime.fromisoformat(snapshot["end_at"]) == start + timedelta(minutes=30)
         assert (
             await api.post(path + "/cancel", headers={"Idempotency-Key": str(uuid4())})
         ).status_code == 200

@@ -15,10 +15,6 @@ x-app: &app
   stop_grace_period: 100s
   depends_on:
     migrate: {condition: service_completed_successfully}
-  volumes:
-    - public:/run/domesly/public:ro
-    - writer:/run/domesly/writer:ro
-    - reader:/run/domesly/reader:ro
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=4)"]
     interval: 10s
@@ -79,15 +75,28 @@ services:
 
   api:
     <<: *app
+    volumes:
+      - public:/run/domesly/public:ro
+      - writer:/run/domesly/writer:ro
+      - reader:/run/domesly/reader:ro
+      - api-audit:/var/lib/domesly/audit
     command: [uvicorn, app.api:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "100"]
     ports: ["127.0.0.1:${API_PORT:-8000}:8080"]
+    environment:
+      DOMESLY_AUDIT_PATH: /var/lib/domesly/audit/pending.db
 
   mcp:
     <<: *app
+    volumes:
+      - public:/run/domesly/public:ro
+      - writer:/run/domesly/writer:ro
+      - reader:/run/domesly/reader:ro
+      - mcp-audit:/var/lib/domesly/audit
     command: [uvicorn, app.mcp_server:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "100"]
     ports: ["127.0.0.1:${MCP_PORT:-8001}:8080"]
     environment:
       MCP_PORT: ${MCP_PORT:-8001}
+      DOMESLY_AUDIT_PATH: /var/lib/domesly/audit/pending.db
 
   agent:
     <<: *app
@@ -116,6 +125,8 @@ networks:
 
 volumes:
   pgdata:
+  api-audit:
+  mcp-audit:
   admin:
   writer:
   reader:

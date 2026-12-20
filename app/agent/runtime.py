@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -24,13 +23,12 @@ from app.agent.intent import (
     TIME_TOPICS,
     SlotRequest,
     calendar_request,
+    cancel_id,
     cancel_request,
     clarify,
-    grounded_users,
     guest_lookup,
     guest_names,
     inspection_request,
-    matches_member_request,
     member_request,
     missing_member,
     move_request,
@@ -41,6 +39,7 @@ from app.agent.intent import (
     roster_request,
     schedule_request,
 )
+from app.agent.policy import planner_tools, resolve_guests, validate_choice
 from app.agent.providers import (
     MODEL_TIMEOUT,
     QUESTIONS,
@@ -71,37 +70,6 @@ class Tools(Protocol):
 
 class UnknownOutcome(Exception):
     """The API must complete the turn as unknown and return its reconciliation ID."""
-
-
-def _target(turn: Turn) -> str | None:
-    # An explicit selection supersedes focus. Do not let the model choose
-    # among multiple supplied IDs, or fall back to stale context.
-    explicit = set(
-        re.findall(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b", turn.message.lower())
-    )
-    if explicit:
-        return next(iter(explicit)) if len(explicit) == 1 else None
-    focus = turn.state.get("last_appointment_id")
-    return focus if isinstance(focus, str) else None
-
-
-def _planner_tools(turn: Turn, tools: dict[str, Tool]) -> dict[str, Tool]:
-    """Only describe actions usable at this step. Recompute after each observation."""
-    if roster_request(turn):
-        choices = {"get_appointment", "list_meeting_members"}
-    elif lookup := inspection_request(turn):
-        choices = {lookup.name}
-    elif calendar_request(turn):
-        choices = {"list_appointments"}
-    elif cancel_request(turn):
-        choices = {"get_appointment", "cancel_appointment"}
-    elif _target(turn) is None:
-        # Discovery still returns the full catalog. Without a meeting reference
-        # the planner must search before it can inspect or change an appointment.
-        choices = {name for name in tools if "appointment_id" not in INPUTS[name].model_fields}
-    else:
-        return tools
-    return {name: tool for name, tool in tools.items() if name in choices}
 
 
 class Agent:
@@ -255,6 +223,7 @@ class Agent:
             turn.clear_draft()
             field = "booking_draft" if slot.title is not None else "availability_draft"
             turn.state[field] = slot.draft
+            turn.state["schedule_expires"] = slot.expires
         elif target and (move := move_request(turn)):
             current = await self._meeting(turn, target)
             if version is None:
@@ -356,51 +325,6 @@ class Agent:
         turn.clear_draft()
         return render(action, data, names=turn.resolved_users())
 
-    def _constrain(self, turn: Turn, slot: SlotRequest | None, action: Action) -> Action:
-        """Bind a validated tool choice to the user's explicit names and scheduling window."""
-        args = action.arguments
-        if action.name in MUTATIONS:
-            if not matches_member_request(turn, action) or calendar_request(turn):
-                return clarify("intent")
-            if slot:
-                if slot.title is None or action.name != "book_appointment":
-                    return clarify("intent")
-                if not slot.matches(args):
-                    return clarify("date_time")
-                # Only the user's title (or the documented default) is eligible.
-                if args["title"] != slot.title:
-                    action = validate(
-                        Action(action.name, {**args, "title": slot.title}), self.tools
-                    )
-                    args = action.arguments
-        if "user_id" in args:
-            if not grounded_users(turn, slot) or turn.resolved_users().keys() != {args["user_id"]}:
-                return clarify("member")
-        if action.name not in {"book_appointment", "check_availability"}:
-            return action
-        clear_focus(turn.state)
-        if slot and isinstance(slot.window, Action):
-            return slot.window
-        if not grounded_users(turn, slot):
-            return clarify("member")
-
-        # The organizer is implicit for both booking and availability.
-        actor = str(turn.actor_id)
-        if self.provider.confirm_writes and actor in args.get("member_ids", []):
-            args["member_ids"].remove(actor)
-        resolved = turn.resolved_users().keys() - {actor}
-        requested = set(args.get("member_ids", []))
-        if requested - resolved:
-            return clarify("member")
-        if action.name == "check_availability" and slot and slot.title is None:
-            # Use only the requested window and complete set of exact lookups.
-            assert isinstance(slot.window, dict)
-            return validate(
-                Action(action.name, {**slot.window, "member_ids": sorted(resolved)}),
-                self.tools,
-            )
-        return action
-
     async def _observe(self, turn: Turn, action: Action, *, moving: bool) -> str | None:
         arguments = action.arguments
         data = await self._read_validated(action)
@@ -414,9 +338,9 @@ class Agent:
             select_focus(turn.state, arguments["appointment_id"])
             return render(Action("list_meeting_members", arguments), data)
         if action.name == "get_appointment":
-            if moving:
-                # A move reads the current row for verification. It must not
-                # silently replace the version shown on the preceding turn.
+            if moving or member_request(turn) or cancel_request(turn):
+                # A planner's internal refresh is not a new snapshot shown to
+                # the user. Preserve the originally selected version for edits.
                 seen = selected_version(turn.state, data["id"])
                 if (
                     not turn.state.get("move_draft")
@@ -449,27 +373,6 @@ class Agent:
                 turn.clear_draft()
                 return render(action, data)
         return None
-
-    def _validate_choice(
-        self, turn: Turn, slot: SlotRequest | None, action: Action, offered: dict[str, Tool]
-    ) -> Action:
-        """Enforce the actual step catalog and keep replay keys under server control."""
-        if {"operation_id", "expected_version"} & action.arguments.keys():
-            raise Rejected("invalid")
-        if action.name == "list_appointments" and (listing := calendar_request(turn)):
-            # The planner chooses the tool. Derive the complete local day
-            # here, avoiding invented date strings and truncated end times.
-            action = listing
-        arguments = action.arguments
-        if action.name in MUTATIONS:
-            arguments = {**arguments, "operation_id": str(uuid5(turn.turn_id, "mutation"))}
-        action = validate(Action(action.name, arguments), self.tools)
-        arguments = action.arguments
-        if "appointment_id" in arguments and arguments["appointment_id"] != _target(turn):
-            return clarify("appointment")
-        if action.name not in offered:
-            raise Rejected("invalid")
-        return self._constrain(turn, slot, action)
 
     async def _prepare_change(self, turn: Turn, action: Action, start: float) -> str | None:
         """Allow a single roster correction before proposal. None requests another step."""
@@ -531,9 +434,9 @@ class Agent:
             return await self._clarify(turn, "appointment", start)
         cancelling = cancel_request(turn)
         editing = member_request(turn)
-        if (roster or cancelling or editing or missing_member(turn)) and not turn.state.get(
-            "last_appointment_id"
-        ):
+        if (
+            roster or (cancelling and not cancel_id(turn)) or editing or missing_member(turn)
+        ) and not turn.state.get("last_appointment_id"):
             return await self._clarify(turn, "appointment", start)
         if missing_member(turn):
             return await self._clarify(turn, "member", start)
@@ -544,7 +447,7 @@ class Agent:
             # Bind recognized moves to the selected meeting before model planning.
             action = plan_move(turn)
             moving = action is not None
-            allowed = offered if moving else _planner_tools(turn, offered)
+            allowed = offered if moving else planner_tools(turn, offered)
             if action is None:
                 action = await self._attempt(
                     "model",
@@ -584,7 +487,13 @@ class Agent:
                 if preview_action is None:
                     return await self._answer(turn, slot, start)
                 action = preview_action
-            action = self._validate_choice(turn, slot, action, allowed)
+            if self.provider.confirm_writes:
+                action = await resolve_guests(turn, action, allowed, self._read)
+                if action.name == "clarify":
+                    return await self._clarify(turn, action.arguments["topic"], start)
+            action = validate_choice(
+                self.tools, self.provider.confirm_writes, turn, slot, action, allowed
+            )
             if action.name == "clarify":
                 return await self._clarify(turn, action.arguments["topic"], start)
             await self._log(action.name, "selected", "Selected a discovered scheduling tool", start)

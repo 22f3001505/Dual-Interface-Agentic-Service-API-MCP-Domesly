@@ -110,7 +110,9 @@ async def test_terminal_record_and_reply_are_atomic_and_committed_write_is_recov
     finally:
         admin_sql("GRANT UPDATE ON turns TO agent")
 
-    assert (await send(client, cid, text, key)).status_code == 409
+    busy = await send(client, cid, text, key)
+    assert busy.status_code == 409 and busy.json()["error"]["code"] == "busy"
+    assert busy.headers["Retry-After"] == "5"
     admin_sql(f"UPDATE conversations SET lease_until=now()-interval '1 second' WHERE id='{cid}'")
     replay = (await send(client, cid, text, key)).json()
     assert replay["status"] == "completed" and result["id"] in replay["reply"]

@@ -1,6 +1,6 @@
 """Fixed, side-effect-free readiness probes. A successful connection alone is insufficient."""
 
-SCHEMA_VERSION = "0005"
+SCHEMA_VERSION = "0006"
 
 # PostgreSQL treats a comma-separated privilege list as ANY, so test each
 # required grant separately. Column-scoped UPDATE is intentional.
@@ -32,8 +32,15 @@ READER_PROBE = (
     AND pg_catalog.has_function_privilege('public.domesly_available(uuid[],tstzrange)', 'EXECUTE')
 """
 )
+_BUDGET = """
+    AND pg_catalog.row_security_active('public.request_budgets')
+    AND pg_catalog.has_table_privilege('public.request_budgets', 'SELECT')
+    AND pg_catalog.has_table_privilege('public.request_budgets', 'INSERT')
+    AND pg_catalog.has_column_privilege('public.request_budgets', 'hits', 'UPDATE')
+"""
 WRITER_PROBE = (
     _COMMON
+    + _BUDGET
     + _SCHEDULER
     + """
     AND pg_catalog.current_setting('transaction_read_only') = 'off'
@@ -58,6 +65,7 @@ WRITER_PROBE = (
 )
 AGENT_PROBE = (
     _COMMON
+    + _BUDGET
     + """
     AND pg_catalog.current_setting('transaction_read_only') = 'off'
     AND pg_catalog.row_security_active('public.conversations')

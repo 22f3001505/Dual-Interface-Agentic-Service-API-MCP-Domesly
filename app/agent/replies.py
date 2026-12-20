@@ -13,6 +13,10 @@ ERRORS = {
     "version_conflict": "The meeting has changed. Please review it and try again.",
     "validation": "Please check the meeting details, date, timezone and duration.",
     "idempotency_conflict": "That request ID was already used for a different change.",
+    "operation_expired": (
+        "This ID belongs to a committed change. Its saved result expired. "
+        "Check your calendar before trying again."
+    ),
     "unavailable": "The scheduling service is unavailable. Please try again.",
     "invalid": "I couldn't verify that request. Please clarify what you want to do.",
     "provider": "The scheduling assistant couldn't interpret the request. Please try again.",

@@ -5,6 +5,7 @@ from mcp.types import Tool
 from app.agent.intent import (
     SlotRequest,
     calendar_request,
+    cancel_id,
     cancel_request,
     clarify,
     guest_names,
@@ -77,7 +78,12 @@ class DemoProvider:
         if last.name:
             return Action("answer")
         if cancel_request(turn):
-            return Action("cancel_appointment", ref) if appointment else clarify("appointment")
+            target = cancel_id(turn) or appointment
+            return (
+                Action("cancel_appointment", {"appointment_id": target})
+                if target
+                else clarify("appointment")
+            )
         if roster_request(turn):
             return Action("list_meeting_members", ref) if appointment else clarify("appointment")
         if lookup := inspection_request(turn):

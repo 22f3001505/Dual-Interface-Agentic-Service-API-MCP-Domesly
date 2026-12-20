@@ -8,10 +8,10 @@ from fastapi import Header, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
-from app import scheduling, schemas
+from app import audit_queue, scheduling, schemas
 from app.web import NoQuery, make_app, router
 
-app = make_app("api")
+app = make_app("api", maintenance=audit_queue.maintain)
 api = router()
 
 OperationID = Annotated[
