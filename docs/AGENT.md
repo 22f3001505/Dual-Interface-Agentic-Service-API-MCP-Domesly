@@ -21,7 +21,8 @@ The [demo provider](../app/agent/demo.py) uses a limited English grammar. It run
 
 - **Incomplete booking** — Send “Book a meeting with Rahul.”, then “Tomorrow”, then “10 AM”. The pending booking is saved with conversation state. The default duration is 30 minutes and the title is “Meeting”.
 - **Common phrasings** — “Schedule a 30-minute call with Rahul tomorrow at 10 AM” and “Book a meeting titled Roadmap with Rahul tomorrow at 10 AM” both work offline. Use double quotes around titles that contain words such as “with” or “on”. “Can you pencil in half an hour with Rahul tomorrow at ten?” asks AM or PM and keeps the pending time and guest.
-- **Two guests** — “Book a meeting with Rahul and Priya tomorrow at 2 PM for 45 minutes.” Use up to two first names joined by “and”. Add other members in later turns.
+- **Two guests** — “Book a meeting with Rahul and Priya tomorrow at 2 PM for 45 minutes.” Use up to two first names joined by “and” or a comma. Quote titles that contain scheduling words. An unsupported guest list after the title cannot be absorbed into an unquoted title to make a solo booking. Add other members in later turns.
+- **Incomplete move** — After selecting a meeting, try “Move it to eleven”, then “AM”. The agent keeps the date, meeting ID and version for five minutes. A conflicting edit or an expired draft requires a new selection.
 - **Availability** — “Is Rahul free tomorrow at 3 PM?” This checks both Rahul and the caller. Include a date.
 - **Browse** — “What meetings do I have next week?” or “List my meetings tomorrow.” The next week starts on Monday. The reply shows at most ten meetings. Use `show <appointment UUID>` to select one explicitly.
 - **Time** — Use today, tomorrow, or `YYYY-MM-DD` with an AM/PM clock or 24-hour `HH:MM`. The conversation timezone defaults to `Asia/Kolkata`. The demo asks for clarification at daylight saving gaps or folds. Choose another local time or use the [typed interfaces](INTERFACES.md) with explicit offsets.
@@ -52,15 +53,17 @@ The [live adapter](../app/agent/providers.py) uses the [Chat Completions functio
 2. Discover tools through the [official Python SDK's Streamable HTTP client](https://github.com/modelcontextprotocol/python-sdk/blob/v1.x/src/mcp/client/streamable_http.py). Reuse that session for the actor’s turn and reopen it after transport failure. Offer only known scheduling tools. Keep operation reconciliation, replay IDs and version checks under application control.
 3. Ask the provider for one action. Validate proposed tool arguments against the discovered JSON Schema and local Pydantic contract, which canonicalizes UUIDs and timestamps. Each successful read becomes a structured observation for the next decision. The live model can also select a clarification topic or request an answer from the last result.
 4. Resolve references from the conversation's verified meeting ID, an explicit ID in the current message, or a unique first-page result. A one-item page requested with a limit of one cannot establish uniqueness. Ambiguous results, failed operations and new availability checks clear stale focus. Find participants from a unique directory result or the verified meeting roster.
-5. Require a preview and user approval for **every live write** and **every demo cancellation**. Reply “yes” within five minutes to approve exactly the saved arguments. A different reply clears that proposal. Existing-meeting changes carry the verified version, so a concurrent edit invalidates approval. The scheduling service enforces authorization again at execution.
-6. Validate structured results. For writes, verify organizer, status and applicable transition details such as version, time or member role. The [reply renderer](../app/agent/replies.py) reports verified facts. Unverified model prose cannot claim a successful operation.
-7. Save the reply and conversation state. The run log records tool names, status, sanitized arguments, result counts, identifiers, elapsed time and decision summaries. Raw messages belong to private conversation history. The run log excludes model deliberation and raw provider responses.
+5. Verify availability for the proposed time and actual guests before offering a booking. In live mode the planner sees resolved IDs as the guest choices. The organizer is implicit. If a resolved guest disappears, allow one correction inside the planning budget. A repeated omission or unresolved ID leads to clarification.
+6. Require a preview and user approval for **every live write** and **every demo cancellation**. Reply “yes” within five minutes to approve exactly the saved arguments. A different reply clears that proposal. Existing-meeting changes carry the verified version, so a concurrent edit invalidates approval. The scheduling service enforces authorization again at execution.
+7. Validate structured results. For writes, verify organizer, status and applicable transition details such as version, time or member role. The [reply renderer](../app/agent/replies.py) reports verified facts. A successful meeting member list is a complete attendance answer and ends the turn immediately. Unverified model prose cannot claim a successful operation.
+8. Save the reply and conversation state. The run log records tool names, status, sanitized arguments, result counts, identifiers, elapsed time and decision summaries. Raw messages belong to private conversation history. The run log excludes model deliberation and raw provider responses.
 
 ## Bounds and recovery
 
 | Control | Limit |
 | --- | --- |
 | User message | 4,000 characters |
+| Model HTTP responses | Up to 1 MiB each for the catalog and completion. The client requests identity encoding and rejects compressed responses. Live planning reuses one client per turn. |
 | Live context | 24,000 serialized message characters, excluding function schemas. A single tool payload above 6,000 characters becomes a notice. |
 | Execution | Up to 8 planning steps and 10 MCP tool invocations including retries and reconciliation, with at most one mutation per turn |
 | Time | 60 seconds per turn, 10 seconds per tool, 16 seconds per provider attempt |

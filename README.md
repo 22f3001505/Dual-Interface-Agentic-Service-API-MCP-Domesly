@@ -15,6 +15,8 @@ The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM
 
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
+See the [engineering scorecard](docs/SCORECARD.md) for the four review categories and [verification report](docs/TEST_REPORT.md) for the measurements.
+
 ## Connect
 
 | Process | Local address | Purpose |
@@ -57,7 +59,7 @@ See [REST and MCP examples](docs/INTERFACES.md) for a booking made over REST and
 
 ## Develop and verify
 
-The application uses Python 3.13. For local development install [uv](https://docs.astral.sh/uv/) and run the following from the project root.
+The application uses Python 3.13. The Docker build and CI use uv 0.13.16. For local development install [uv](https://docs.astral.sh/uv/) and run the following from the project root.
 
 ```sh
 uv sync --locked
@@ -69,7 +71,13 @@ uv run --frozen pip-audit --local --progress-spinner off
 scripts/check.sh
 ```
 
-`scripts/check.sh` runs the full test suite with a fresh Compose project on loopback ports 18000–18002, exercises agent, MCP and database restarts and verifies that reads survive an audit-writer outage, combines coverage from the host and all three application processes, then removes only that test project's containers and volumes. Set `DOMESLY_LOAD_SECONDS=180` to add contested bookings and concurrent agent workflows. Override `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT` if necessary. For targeted integration tests against an already running **demo** stack, use `uv run --frozen pytest -q tests/test_mcp.py`. Integration tests create real synthetic records.
+`scripts/check.sh` runs the full test suite with a fresh Compose project on loopback ports 18000–18002, exercises agent, MCP and database restarts and verifies that reads survive an audit-writer outage, combines coverage from the host and all three application processes, enforces at least 95% statement coverage, then removes only that test project's containers and volumes. Set `DOMESLY_LOAD_SECONDS=180` to add contested bookings and concurrent agent workflows. Override `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT` if necessary. For targeted integration tests against an already running **demo** stack, use `uv run --frozen pytest -q tests/test_mcp.py`. Integration tests create real synthetic records.
+
+### Measure release performance
+
+Run `scripts/check.sh --benchmark` or `make benchmark` for a 180-second test with fresh, uninstrumented release containers. The default schedule starts four contested bookings and one demo-agent read workflow every two seconds. The harness checks booking, conflict, replay, lookup, cancellation and conversation replies. It reports request and workflow latency, throughput, peak in-flight requests and Docker CPU and memory samples. Missing Docker measurements are explicitly marked unavailable.
+
+For a short check use `DOMESLY_LOAD_SECONDS=30 DOMESLY_LOAD_LANES=2 scripts/check.sh --benchmark`. Choose 1–5 simultaneous contested bookings. The normal `scripts/check.sh` run includes tests and coverage tracing, so use the separate benchmark for release timings.
 
 To stop the regular stack, run `docker compose down`. Named volumes retain credentials, appointments and conversations. Never discard individual password volumes while keeping the database. For startup problems inspect `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. Port overrides in `.env` change Compose bindings. Export matching port values in your shell before running the host demo.
 
@@ -84,5 +92,5 @@ This is a local assessment deployment for a closed four-person directory. Option
 - [Security controls and residual risks](docs/SECURITY.md)
 - [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
 - [Test report](docs/TEST_REPORT.md)
-- [Domesly 1.2 release changes](docs/RELEASE_1_2.md)
+- [Domesly 1.3 release changes](docs/RELEASE_1_3.md)
 - [Status and submission checklist](PROJECT_STATUS.md)

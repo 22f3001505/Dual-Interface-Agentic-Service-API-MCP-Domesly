@@ -41,3 +41,17 @@ The reader completes its own scoped PostgreSQL transaction. Successful reads try
 ## 8 · Reuse MCP transport within each turn
 
 Discovery and tool calls use one SDK session and one HTTP pool per actor and turn. A failed or timed-out transport is closed. Safe retries and post-write reconciliation open a new connection using the same actor, correlation ID and operation key. No session or token is shared across turns.
+
+## 9 · Precompute protocol contracts and separate readiness probes
+
+Build all 13 MCP definitions and reusable output validators once per MCP process. Each discovery receives a deep copy so a caller or SDK cache cannot modify a later response. The adapter validates the serialized envelope against its advertised schema and returns the same data as text and structured content. Building the catalog on every discovery did the same CPU work inside the event loop. The new approach pays a fixed startup and memory cost.
+
+The shared HTTP factory accepts a readiness function. The scheduler checks both database roles concurrently. Only the agent imports the planning and MCP client dependencies and probes the model catalog. An overall three-second deadline leaves time for the Docker health client to receive an unavailable response.
+
+## 10 · Reject ambiguous changes at the transport boundary
+
+HTTP requests can repeat headers and scalar query parameters. Multiple JSON fields can also decode to the same name. Reject those ambiguities before calling the scheduling service. Checking object keys adds a parsing pass over a body capped at 64 KiB. Existing clients can still send an empty JSON object on cancellation. Unexpected body fields, misspelled version options and non-integer preconditions fail validation. The scheduler continues to check versions under the appointment row lock.
+
+## 11 · Verify the proposed participants
+
+A model can find someone correctly, then omit them from the booking call. The live planner receives the resolved identifiers as choices. The runtime checks the requested window and guest list against the availability observation and calls the tool again if necessary. A missing resolved guest gets one planning correction inside the existing step budget. Repeated omissions lead to clarification. This favors a clarification when an intentional omission cannot be distinguished from a model mistake. The user still approves the exact live proposal before any write.

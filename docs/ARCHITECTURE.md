@@ -171,3 +171,11 @@ Either contender may win. A participant has a half-open range `[start, end)`. A 
 ## Trace a request
 
 An HTTP caller receives `X-Request-ID` and `X-Correlation-ID`. The agent forwards correlation and conversation IDs to MCP. Each MCP call has its own HTTP request ID. The agent stores its parent request ID with the turn. Use `GET /api/v1/conversations/{id}/runs` on port 8002 and `GET /api/v1/appointments/{id}/history` on port 8000. The first shows the actions considered and attempted. The second shows up to 100 committed changes. Cross-reference both with `audit_events.correlation_id` for operator diagnostics.
+
+## Async work and resource ownership
+
+Compose runs one Uvicorn process per adapter. The HTTP concurrency ceilings are 100 each for REST and MCP and 50 for the agent. Concurrent requests use asynchronous I/O on the process event loop. The application has no per-request worker thread or global conversation lock. Per-actor rate checks complete synchronously before the next await. PostgreSQL constraints, row locks and leases arbitrate work across tasks and processes.
+
+Each database operation owns a short transaction from a role-specific pool. A page of appointments uses one bounded select plus a single batched membership query when there are results. The history path reads only the visible version before fetching events. It skips membership hydration. The agent releases its transaction before network calls, reuses the MCP session within a turn and uses a separate HTTP client for live planning. A fault can trigger a fresh MCP connection to reconcile a write. Shutdown disposes the database engines.
+
+The shared web factory accepts a service-specific readiness check. Independent probes run concurrently under a three-second deadline. Liveness remains independent of the database and planner. Tool contracts and their output validators are initialized once per MCP process. REST can start without importing the agent or MCP SDK. See [engineering decisions](DECISIONS.md) and [local measurement criteria](SCORECARD.md).

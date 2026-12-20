@@ -95,8 +95,9 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 
 - Use a fresh UUID for each write, supplied as the REST `Idempotency-Key` header or MCP `operation_id`. Use that same key to reconcile a lost response. A missing operation means there is no committed record visible yet. A concurrent request can still be in progress.
 - To change an existing appointment, pass the current `expected_version` as a REST query parameter or MCP argument. This is optional and protects against stale edits. On `version_conflict`, read the latest appointment and confirm the intended change.
+- Send one value per REST query field, trace header and idempotency header. Use unique JSON keys at every level. Existing appointment changes accept only `expected_version` in the query, expressed as decimal digits from 1 to 2,147,483,647. Cancellation and member removal accept an empty request or `{}`. Putting the version in the body returns 422.
 - Members can read their meetings. Only the organizer may change upcoming scheduled meetings. Cancellation is terminal. Guests removed from a meeting lose read access.
-- Choose a future time, an IANA timezone and ISO timestamps including UTC or a valid offset for the zone. Duration must be 5 minutes to 8 hours. Adjacent slots are allowed. Up to 20 distinct guests may be invited. Exclude the organizer from the guest list.
+- Choose a future time, an IANA timezone and ISO timestamps including UTC or a valid offset for the zone. Both the submitted and localized timestamps must fall in years 2–9998. Duration must be 5 minutes to 8 hours of elapsed time. New booking and move history records use the same localized timestamps as the verified calendar snapshot. Adjacent slots are allowed. Up to 20 distinct guests may be invited. Exclude the organizer from the guest list.
 - Calendar filters select appointments overlapping the supplied interval. Results are ordered by start time, then ID. Status accepts `scheduled` or `cancelled`. Page size defaults to 25 with a maximum of 100. Offset ranges from 0 to 10,000. URL-encode positive UTC offsets in query strings.
 
 ### Responses and errors
@@ -115,4 +116,4 @@ REST returns the resource directly. Booking returns HTTP 201. All other successf
 
 MCP tool responses include both JSON text and `structuredContent`. A successful availability check might return `{"ok":true,"data":{"available":false},"error":null}`. Domain errors set `isError` and return `{"ok":false,"data":{},"error":{"code":"validation","message":"Invalid arguments. Check the tool schema."}}`. Authentication failures occur at the HTTP boundary before discovery or tool execution.
 
-For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. The latter checks the database roles used by the process.
+For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. The latter checks the database roles used by the process. Agent readiness also checks MCP and, in live mode, the configured model catalog. The checks share a three-second deadline.

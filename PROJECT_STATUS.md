@@ -1,42 +1,28 @@
-# Domesly 1.2.0 status
+# Domesly 1.3.0 status
 
-Implemented and verified locally. The four long-running Docker services are healthy. The deterministic planner runs without a model credential. The live adapter uses the same MCP tools with a configured compatible model.
+Domesly provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. The database remains private to Compose.
+
+## Local result
+
+**20 of 20 checks passed on the [local scorecard](docs/SCORECARD.md).** All four categories earned 250 points each. The fresh stack passed 257 tests with 96.59% statement coverage. The three-minute release workload completed 1,980 public requests without an unexpected outcome. Two local live model workflows passed after the corrections documented in the [verification report](docs/TEST_REPORT.md).
 
 ## Submission checklist
 
 - [x] Runnable source, environment template, locked dependencies and Docker Compose
-- [x] Versioned REST API with OpenAPI and a genuine MCP Streamable HTTP server
-- [x] Transactional scheduling, availability, member management, idempotency and history
-- [x] PostgreSQL DDL, Alembic, least-privilege roles, row-level policies and query parsing
-- [x] Natural-language tool discovery, confirmation, persistent memory and sanitized audit steps
-- [x] Automated validation, integration, concurrency, restart, sustained load and real model verification
-- [x] GitHub Actions workflow and reproducible verification script
-- [x] [Architecture and diagrams](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [security](docs/SECURITY.md), [requirements](docs/REQUIREMENTS_MATRIX.md) and [test evidence](docs/TEST_REPORT.md)
+- [x] Versioned REST API with OpenAPI and an MCP Streamable HTTP server
+- [x] Transactional scheduling, availability, membership, idempotency and history
+- [x] PostgreSQL schema, Alembic, least-privilege roles, row-level policies and query parsing
+- [x] Natural-language tool discovery, confirmation, persistent memory and sanitized step records
+- [x] Tests covering duplicate requests, concurrent REST and MCP changes, outage recovery and real model behavior
+- [x] Reproducible latency, CPU and memory measurements with a separate release benchmark
+- [x] GitHub Actions configuration, strict mypy and a 95% application statement coverage threshold
+- [x] [Architecture and diagrams](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [security](docs/SECURITY.md), [requirements](docs/REQUIREMENTS_MATRIX.md) and [verification](docs/TEST_REPORT.md)
 - [x] [Demo walkthrough and interview questions](docs/DEMO_GUIDE.md)
-- [x] Source archive and portable local Git history
 
-## Assessment decisions
+The [release notes](docs/RELEASE_1_3.md) connect the review findings to the code and tests. Use [the local engineering scorecard](docs/SCORECARD.md) to interpret the measurements. The original eight-part assessment remains in the Git history at `v1.2.0`. The new rubric gives the four requested categories equal weight.
 
-The local assessment deployment binds to loopback, seeds four people and provides short-lived signed tokens. Direct callers can make authorized changes. Every live agent write and each demo cancellation requires confirmation. Scheduling reads use bounded and parsed SQL templates in read-only transactions. The application provides no general SQL tool.
+## Scope and remaining limitations
 
-Hosted CI, hosted model endpoints and production-scale capacity remain unverified. The local verification report gives the tested environment and workload. Public identity enrollment, TLS, quota coordination, continuous retention and external calendar integration are outside the local demo. See [security controls and limits](docs/SECURITY.md).
+This deployment uses a closed four-person directory, loopback ports and short-lived signed tokens. Only organizers can edit future appointments. Each live write and each demo cancellation requires confirmation. The offline planner understands the documented grammar. A live model can misunderstand an instruction, request clarification or time out. Review each proposed change.
 
-## Assessment evidence
-
-The [1.2 release notes](docs/RELEASE_1_2.md) map each prior review finding to the implementation. The [verification report](docs/TEST_REPORT.md) records test counts, measured workloads and limits of the evidence.
-
-## Updated internal score
-
-| Area | Score |
-|---|---:|
-| Core scheduling | 20/20 |
-| Backend architecture | 15/15 |
-| MCP implementation | 15/15 |
-| Agent and memory | 14/15 |
-| Database security | 15/15 |
-| Testing and reliability | 9/10 |
-| Docker | 5/5 |
-| Documentation and handoff | 5/5 |
-| **Total** | **98/100** |
-
-The release addresses the locally reproducible findings from the 91/100 review. The remaining deductions reflect the single live model family and the absence of hosted CI and production-capacity evidence. This score measures the project against the internal assignment rubric.
+The test evidence covers local execution, one live model family and a paced workload. Hosted CI, hosted providers, long-running load and public deployment remain unverified. Public enrollment, TLS, coordinated quotas, external calendars and automated business-record retention are outside the assignment. See [security and operational limits](docs/SECURITY.md).
