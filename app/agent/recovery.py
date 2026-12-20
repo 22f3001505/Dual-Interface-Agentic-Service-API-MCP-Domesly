@@ -1,0 +1,48 @@
+"""Reconcile a crashed agent's private checkpoint using only the MCP read interface."""
+
+import asyncio
+from time import monotonic
+from uuid import UUID, uuid5
+
+from app.agent.client import RemoteTools, ToolUnavailable
+from app.agent.memory import Recovery, unknown_reply
+from app.agent.providers import Action
+from app.agent.replies import render
+from app.agent.runtime import Rejected, verified
+
+
+async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> None:
+    lease, change = recovery.lease, recovery.change
+    start = monotonic()
+    error = "LeaseExpired"
+    if change:
+        key = {"operation_id": str(uuid5(lease.id, "mutation"))}
+        query = Action("get_operation_status", key)
+        mutation = Action(change.name, {**change.arguments, **key})
+        try:
+            async with (
+                asyncio.timeout(10),
+                RemoteTools(token, correlation_id, lease.conversation_id) as tools,
+            ):
+                operation = verified(query, await tools.call(query), lease.actor)
+            if operation["tool"] != change.name:
+                raise ToolUnavailable
+            snapshot = verified(mutation, {"ok": True, "data": operation["result"]}, lease.actor)
+        except (Rejected, ToolUnavailable, TimeoutError) as exc:
+            error = type(exc).__name__
+        else:
+            await lease.finish(
+                render(mutation, snapshot),
+                {"last_appointment_id": snapshot["id"]},
+                duration_ms=round(1000 * (monotonic() - start)),
+                recovered=True,
+            )
+            return
+    await lease.finish(
+        unknown_reply(lease.id),
+        {},
+        "unknown",
+        error=error,
+        duration_ms=round(1000 * (monotonic() - start)),
+        recovered=True,
+    )

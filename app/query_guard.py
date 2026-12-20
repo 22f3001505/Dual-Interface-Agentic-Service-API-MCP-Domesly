@@ -13,6 +13,7 @@ from typing import Any
 from pglast.parser import ParseError, parse_sql_json
 from sqlalchemy.sql import Select
 
+from app.capabilities import READER_PROBE, SCHEMA_VERSION
 from app.tables import metadata
 
 _BIND = re.compile(r"%\(([a-zA-Z_][a-zA-Z_0-9]*)\)s")
@@ -32,6 +33,7 @@ _NODES = {
     "ParamRef",
     "FuncCall",
     "List",
+    "RowExpr",
 }
 
 
@@ -65,6 +67,16 @@ def _visit(tree: Any) -> None:
         elif kind == "ColumnRef":
             table, column = _names(node["fields"])
             _require(column in _COLUMNS[table])
+        elif kind == "RowExpr":
+            # Allow only the calendar's two-column seek key or a pair of binds.
+            first, second = node["args"]
+            if "ColumnRef" in first:
+                _require(
+                    _names(first["ColumnRef"]["fields"]) == ("appointments", "start_at")
+                    and _names(second["ColumnRef"]["fields"]) == ("appointments", "id")
+                )
+            else:
+                _require(all("ParamRef" in arg["TypeCast"]["arg"] for arg in (first, second)))
         elif kind == "FuncCall":
             _require(
                 _names(node["funcname"])
@@ -144,6 +156,10 @@ def validate_read(sql: str, parameters: Mapping[str, Any]) -> None:
 def guard_read(
     conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
 ) -> None:
+    # The sole health-check template has fixed SQL, role and schema version.
+    if statement == READER_PROBE:
+        _require(not executemany and parameters == {"role": "reader", "revision": SCHEMA_VERSION})
+        return
     # The transaction wrapper issues this one statement before application reads.
     if statement == SET_ACTOR:
         _require(

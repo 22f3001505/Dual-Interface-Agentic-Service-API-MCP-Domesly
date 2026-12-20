@@ -1,6 +1,8 @@
 """Contracts shared by the REST routes, the MCP tool registry and the scheduler."""
 
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import UTC, datetime, timedelta
+from struct import Struct
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
@@ -16,6 +18,7 @@ from pydantic import (
 )
 
 MAX_GUESTS = 20
+MAX_DURATION = timedelta(hours=8)
 # Build once at startup. Reject non-IANA system files and avoid filesystem
 # lookups for misspelled names on the async request path.
 _TIMEZONES = frozenset(available_timezones())
@@ -75,7 +78,7 @@ class TimeWindow(Schema):
             ):
                 raise ValueError("Use UTC or an offset valid in the specified timezone")
         duration = end - start
-        if not timedelta(minutes=5) <= duration <= timedelta(hours=8):
+        if not timedelta(minutes=5) <= duration <= MAX_DURATION:
             raise ValueError("Duration must be between 5 minutes and 8 hours")
         return self
 
@@ -147,15 +150,44 @@ class History(GetAppointment):
     pass
 
 
+# 8 signed bytes for the UTC timestamp and 16 for the UUID give 32 unpadded
+# base64url characters. The cursor is a position only, never an access grant.
+_POSITION = Struct("!q16s")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MICROSECOND = timedelta(microseconds=1)
+CalendarCursor = Annotated[str, Field(pattern=r"^v1\.[A-Za-z0-9_-]{32}$", max_length=35)]
+
+
+def calendar_cursor(start_at: datetime, appointment_id: UUID) -> str:
+    micros = (start_at.astimezone(UTC) - _EPOCH) // _MICROSECOND
+    encoded = urlsafe_b64encode(_POSITION.pack(micros, appointment_id.bytes))
+    return "v1." + encoded.decode("ascii")
+
+
 class ListAppointments(Schema):
     start_at: Instant | None = None
     end_at: Instant | None = None
     status: Status | None = None
     limit: int = Field(default=25, ge=1, le=100, strict=True)
     offset: int = Field(default=0, ge=0, le=10_000, strict=True)
+    cursor: CalendarCursor | None = Field(
+        default=None, description="Pass next_cursor with the same filters and omit offset."
+    )
+
+    @property
+    def position(self) -> tuple[datetime, UUID] | None:
+        if self.cursor is None:
+            return None
+        micros, identity = _POSITION.unpack(urlsafe_b64decode(self.cursor[3:]))
+        try:
+            return _EPOCH + micros * _MICROSECOND, UUID(bytes=identity)
+        except OverflowError:
+            raise ValueError("Cursor timestamp outside supported range") from None
 
     @model_validator(mode="after")
     def valid_filter(self) -> Self:
+        if self.position and self.offset:
+            raise ValueError("Use either a cursor or a nonzero offset")
         # Python compares wall times when tzinfo objects match, ignoring fold.
         if (
             self.start_at
@@ -214,6 +246,7 @@ class Appointment(Members, TimeWindow):
 
 class Appointments(Schema):
     appointments: list[Appointment] = Field(max_length=100)
+    next_cursor: CalendarCursor | None = None
 
 
 class Available(Schema):

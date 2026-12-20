@@ -16,8 +16,9 @@ from pydantic import BaseModel, Field
 from app import db
 from app.agent import memory, runtime
 from app.agent.providers import provider_ready
+from app.agent.recovery import reconcile
 from app.schemas import Schema, Timezone
-from app.web import make_app, router
+from app.web import NoQuery, make_app, router
 
 
 async def mcp_ready() -> bool:
@@ -37,7 +38,7 @@ async def agent_ready() -> bool:
     return all(await asyncio.gather(db.ready("agent"), mcp_ready(), provider_ready()))
 
 
-app = make_app("agent", readiness=agent_ready)
+app = make_app("agent", readiness=agent_ready, maintenance=memory.maintain_memory)
 api = router()
 
 
@@ -52,11 +53,15 @@ class Conversation(BaseModel):
 
 
 class Prompt(Schema):
+    proposal_id: UUID | None = Field(
+        default=None, description="Required for yes or no. Copy from the preview you are answering."
+    )
     message: str = Field(min_length=1, max_length=4000, pattern=r"^[^\x00]+$")
 
 
 class Reply(BaseModel):
     turn_id: UUID
+    proposal_id: UUID | None = None
     reply: str
     status: Literal["completed", "unknown"]
 
@@ -64,6 +69,7 @@ class Reply(BaseModel):
 class Message(BaseModel):
     turn_id: UUID
     role: Literal["assistant", "user"]
+    proposal_id: UUID | None = None
     content: str
     created_at: datetime
     status: str
@@ -83,6 +89,10 @@ class Step(BaseModel):
 @app.exception_handler(memory.ConversationError)
 async def failed(request: Request, exc: memory.ConversationError) -> JSONResponse:
     status, message = {
+        "stale_proposal": (
+            409,
+            "A decision needs the current preview's proposal_id. Request a new preview if it expired.",
+        ),
         "busy": (409, "A turn is already running. Retry later with the same key."),
         "lease_lost": (409, "The turn expired. Inspect its operations before retrying."),
         "idempotency_conflict": (409, "This key belongs to another message."),
@@ -92,7 +102,7 @@ async def failed(request: Request, exc: memory.ConversationError) -> JSONRespons
 
 
 @api.post("/conversations", status_code=201, response_model=Conversation)
-async def start(request: Request, body: Start = Start()) -> memory.Data:
+async def start(request: Request, _query: NoQuery, body: Start = Start()) -> memory.Data:
     """Start a private conversation. Relative dates use its IANA timezone."""
     return await memory.create(request.state.actor_id, body.timezone)
 
@@ -103,12 +113,25 @@ async def respond(
     conversation_id: UUID,
     body: Prompt,
     key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    _query: NoQuery,
 ) -> memory.Data:
     """Process one message. A completed turn may be a clarification or a rejected action."""
     ctx = request.state
-    lease = await memory.reserve(
-        ctx.actor_id, conversation_id, key, body.message, ctx.request_id, ctx.correlation_id
+    args = (
+        ctx.actor_id,
+        conversation_id,
+        key,
+        body.message,
+        ctx.request_id,
+        ctx.correlation_id,
+        body.proposal_id,
     )
+    lease = await memory.reserve(*args)
+    if isinstance(lease, memory.Recovery):
+        await reconcile(lease, ctx.token, ctx.correlation_id)
+        lease = await memory.reserve(*args)
+        if isinstance(lease, memory.Recovery):
+            raise memory.ConversationError("busy")
     if isinstance(lease, dict):
         return lease
     then = time.monotonic()
@@ -126,53 +149,51 @@ async def respond(
                 correlation_id=ctx.correlation_id,
                 turn_id=lease.id,
                 record=lease.record,
-            )
-            await lease.record(
-                {
-                    "tool": "agent",
-                    "status": "completed",
-                    "summary": "Reply prepared",
-                    "duration_ms": round(1000 * (time.monotonic() - then)),
-                }
+                stage=lease.stage,
             )
     except (Exception, asyncio.CancelledError) as exc:
-        # The scheduler may already have committed. Avoid reporting a false failure
-        # or blindly confirming a previously pending action a second time.
-        lease.state.clear()
-        await lease.record(
-            {
-                "tool": "agent",
-                "status": "unknown",
-                "summary": "Turn interrupted. Reconcile before retry.",
-                "error": type(exc).__name__,
-                "duration_ms": round(1000 * (time.monotonic() - then)),
-            }
+        # Unknown is itself a terminal outcome. A failed finish rolls back its
+        # terminal step as well, leaving a recoverable lease and private intent.
+        result = await lease.finish(
+            memory.unknown_reply(lease.id),
+            {},
+            "unknown",
+            duration_ms=round(1000 * (time.monotonic() - then)),
+            error=type(exc).__name__,
         )
-        result = await lease.finish(memory.unknown_reply(lease.id), lease.state, "unknown")
         if isinstance(exc, asyncio.CancelledError):
             raise
         return result
-    return await lease.finish(reply, state)
+    return await lease.finish(reply, state, duration_ms=round(1000 * (time.monotonic() - then)))
 
 
-Limit = Annotated[int, Query(ge=1, le=100)]
-Offset = Annotated[int, Query(ge=0, le=10_000)]
+class Page(Schema):
+    limit: int = Field(default=20, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=10_000)
+
+
+class RunPage(Page):
+    limit: int = Field(default=100, ge=1, le=100)
 
 
 @api.get("/conversations/{conversation_id}/messages", response_model=list[Message])
 async def messages(
-    request: Request, conversation_id: UUID, limit: Limit = 20, offset: Offset = 0
+    request: Request, conversation_id: UUID, page: Annotated[Page, Query()]
 ) -> list[memory.Data]:
     """Most recent page, in chronological order. Limit and offset count whole turns."""
-    return await memory.inspect(request.state.actor_id, conversation_id, limit, offset, runs=False)
+    return await memory.inspect(
+        request.state.actor_id, conversation_id, page.limit, page.offset, runs=False
+    )
 
 
 @api.get("/conversations/{conversation_id}/runs", response_model=list[Step])
 async def runs(
-    request: Request, conversation_id: UUID, limit: Limit = 100, offset: Offset = 0
+    request: Request, conversation_id: UUID, page: Annotated[RunPage, Query()]
 ) -> list[memory.Data]:
     """Inspect sanitized steps in chronological order within a page, newest page first."""
-    return await memory.inspect(request.state.actor_id, conversation_id, limit, offset, runs=True)
+    return await memory.inspect(
+        request.state.actor_id, conversation_id, page.limit, page.offset, runs=True
+    )
 
 
 app.include_router(api)

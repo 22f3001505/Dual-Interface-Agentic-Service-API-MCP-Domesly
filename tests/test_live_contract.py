@@ -119,3 +119,59 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
         assert (
             await api.post(path + "/cancel", headers={"Idempotency-Key": str(uuid4())})
         ).status_code == 200
+
+
+@pytest.mark.integration
+async def test_partial_model_availability_query_checks_actual_busy_guest(
+    api_url, mcp_url, headers, other_headers, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.agent.client import RemoteTools
+    from app.agent.providers import Action, Turn
+
+    # Sam is busy. The model resolves Sam, then accidentally asks for Alice alone.
+    day = datetime(2281, 1, 1, 11, tzinfo=UTC) + timedelta(days=uuid4().int % 1800)
+    window = {
+        "start_at": day.isoformat(),
+        "end_at": (day + timedelta(minutes=30)).isoformat(),
+        "timezone": "UTC",
+    }
+    monkeypatch.setenv("MCP_URL", mcp_url)
+    from app.identity import USERS
+
+    async with httpx.AsyncClient(headers=other_headers, trust_env=False) as client:
+        booking = await client.post(
+            api_url + "/appointments",
+            headers={"Idempotency-Key": str(uuid4())},
+            json={"title": "Private", **window},
+        )
+        assert booking.status_code == 201
+        try:
+            solo = await client.post(api_url + "/availability/check", headers=headers, json=window)
+            assert solo.json() == {"available": True}
+            planner = AsyncMock()
+            planner.confirm_writes = True
+            planner.choose.side_effect = [
+                Action("find_users", {"query": "Sam"}),
+                Action("check_availability", {**window, "member_ids": []}),
+                Action("answer"),
+            ]
+            request = Turn(
+                f"Is Sam free on {day.date()} at 11 AM?",
+                [],
+                {},
+                datetime.now(UTC),
+                USERS["Alice"],
+                uuid4(),
+            )
+            async with RemoteTools(headers["Authorization"].split()[1], uuid4(), uuid4()) as tools:
+                reply = await runtime.Agent(planner, tools, AsyncMock()).execute(request)
+            assert "unavailable for you and Sam" in reply
+            assert "Private" not in reply and "pending_action" not in request.state
+        finally:
+            response = await client.post(
+                api_url + "/appointments/" + booking.json()["id"] + "/cancel",
+                headers={"Idempotency-Key": str(uuid4())},
+            )
+            assert response.status_code == 200

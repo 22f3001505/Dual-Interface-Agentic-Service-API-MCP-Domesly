@@ -66,8 +66,15 @@ class RemoteTools:
             if self._active is None:
                 self._active = await self._connect()
             yield self._active
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as exc:
+            # An SDK transport failure cancels the task hosting its AnyIO
+            # scopes. Unwinding those scopes retracts only their own cancels.
+            # A caller cancellation or timeout stays pending and must propagate.
+            task = asyncio.current_task()
+            pending = task.cancelling() if task else 0
             await self._disconnect()
+            if pending and task and not task.cancelling():
+                raise ToolUnavailable from exc
             raise
         except Exception as exc:
             # SDK task groups wrap transport and protocol failures in ExceptionGroup.

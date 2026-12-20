@@ -12,7 +12,7 @@ x-app: &app
   tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  stop_grace_period: 30s
+  stop_grace_period: 100s
   depends_on:
     migrate: {condition: service_completed_successfully}
   volumes:
@@ -94,7 +94,7 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
       mcp: {condition: service_healthy}
-    command: [uvicorn, app.agent.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "50"]
+    command: [uvicorn, app.agent.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "50", --timeout-graceful-shutdown, "90"]
     ports: ["127.0.0.1:${AGENT_PORT:-8002}:8080"]
     environment:
       MCP_URL: http://mcp:8080/mcp

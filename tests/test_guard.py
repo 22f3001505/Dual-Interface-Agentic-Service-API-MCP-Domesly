@@ -35,6 +35,8 @@ USERS = "SELECT users.id FROM users"
         "SELECT (SELECT pg_sleep(5)) FROM users LIMIT 1",
         "SELECT users.id FROM users ORDER BY random() LIMIT 1",
         "SELECT users.name FROM users WHERE users.name = current_user LIMIT 1",
+        USERS + " WHERE (users.id, users.name) > (users.id, users.name) LIMIT 1",
+        USERS + " WHERE (appointments.start_at, appointments.id) > (1, 2) LIMIT 1",
     ],
 )
 def test_reject_unsafe_shapes(query):

@@ -4,6 +4,8 @@ import subprocess
 
 import pytest
 
+from app.capabilities import SCHEMA_VERSION
+
 pytestmark = pytest.mark.integration
 
 
@@ -33,7 +35,7 @@ def sql(role: str, command: str) -> subprocess.CompletedProcess[str]:
 
 def test_migrated_database_and_limits():
     result = sql("admin", "SELECT version_num FROM alembic_version")
-    assert result.returncode == 0 and result.stdout.strip() == "0002"
+    assert result.returncode == 0 and result.stdout.strip() == SCHEMA_VERSION
     result = sql(
         "reader",
         "SHOW transaction_read_only; SHOW statement_timeout; SHOW lock_timeout; SELECT count(*) FROM users;",

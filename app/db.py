@@ -6,10 +6,12 @@ from contextlib import asynccontextmanager, suppress
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import URL, column, event, select, table
+from sqlalchemy import URL, event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import QueuePool
 
+from app.capabilities import PROBES, SCHEMA_VERSION
 from app.identity import SECRETS
 from app.query_guard import SET_ACTOR, guard_read
 
@@ -49,12 +51,22 @@ def engine(role: Role) -> AsyncEngine:
 
 
 async def ready(role: Role) -> bool:
-    source = table("conversations" if role == "agent" else "users", column("id"))
     with suppress(SQLAlchemyError, OSError):
         async with engine(role).begin() as conn:
-            await conn.execute(select(source.c.id).limit(1))
-        return True
+            row = await conn.exec_driver_sql(
+                PROBES[role], {"role": role, "revision": SCHEMA_VERSION}
+            )
+            return row.scalar_one() is True
     return False
+
+
+def pool_usage() -> dict[str, int]:
+    """Checked-out connections per initialized pool. No I/O or new pools."""
+    return {
+        role: pool.pool.checkedout()
+        for role, pool in _pools.items()
+        if isinstance(pool.pool, QueuePool)
+    }
 
 
 @asynccontextmanager

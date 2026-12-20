@@ -2,11 +2,12 @@
 
 from collections import defaultdict
 from collections.abc import Sequence
+from datetime import UTC, timedelta
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import RowMapping, delete, func, insert, literal, select, update
+from sqlalchemy import BigInteger, RowMapping, delete, func, insert, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, TSTZRANGE, Range
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -118,18 +119,31 @@ async def list_appointments(
 ) -> s.Appointments:
     stmt = select(appointments).join(members).where(members.c.user_id == actor_id)
     if filters.start_at:
-        stmt = stmt.where(appointments.c.end_at > filters.start_at)
+        # The database caps meetings at eight hours. Bound the indexed start
+        # as well as checking overlap, so a current day skips older history.
+        earliest = filters.start_at.astimezone(UTC) - s.MAX_DURATION
+        stmt = stmt.where(
+            appointments.c.start_at > earliest, appointments.c.end_at > filters.start_at
+        )
     if filters.end_at:
         stmt = stmt.where(appointments.c.start_at < filters.end_at)
     if filters.status:
         stmt = stmt.where(appointments.c.status == filters.status)
+    if position := filters.position:
+        stmt = stmt.where(tuple_(appointments.c.start_at, appointments.c.id) > position)
+    # Read one extra parent to detect a next page without counting matches.
+    # Hydrate only the requested page, respecting the 2,100-row member bound.
     stmt = (
         stmt.order_by(appointments.c.start_at, appointments.c.id)
-        .limit(filters.limit)
+        .limit(filters.limit + 1)
         .offset(filters.offset)
     )
     rows = (await conn.execute(stmt)).mappings().all()
-    return s.Appointments(appointments=await _hydrate(conn, rows))
+    page = rows[: filters.limit]
+    cursor = None
+    if len(rows) > filters.limit:
+        cursor = s.calendar_cursor(page[-1]["start_at"], page[-1]["id"])
+    return s.Appointments(appointments=await _hydrate(conn, page), next_cursor=cursor)
 
 
 async def history(conn: AsyncConnection, appointment_id: UUID) -> s.Events:
@@ -178,6 +192,31 @@ async def complete(
     await conn.execute(stmt)
 
 
+def reservation_keys(people: set[UUID], *windows: s.TimeWindow) -> list[int]:
+    """Map each affected participant and UTC day to a transaction lock key.
+
+    Eight-hour windows touch at most two UTC dates. A collision in the
+    40-bit user prefix only serializes unrelated changes. The GiST exclusion
+    constraint remains authoritative for the full UUID and exact timestamps.
+    """
+    days: set[int] = set()
+    for window in windows:
+        days.add(window.start_at.astimezone(UTC).toordinal())
+        days.add((window.end_at.astimezone(UTC) - timedelta(microseconds=1)).toordinal())
+    return sorted({((person.int >> 88) << 22) | day for person in people for day in days})
+
+
+async def lock_reservations(
+    conn: AsyncConnection, people: set[UUID], *windows: s.TimeWindow
+) -> None:
+    # Two concurrent GiST insertions can otherwise each wait for the other's
+    # uncommitted candidate. All writers take keys in ascending order, in
+    # one round trip. PostgreSQL releases them on commit or rollback.
+    keys = reservation_keys(people, *windows)
+    key = func.unnest(literal(keys, ARRAY(BigInteger))).column_valued("reservation_key")
+    await conn.execute(select(func.pg_catalog.pg_advisory_xact_lock(key)).order_by(key))
+
+
 async def book(conn: AsyncConnection, appointment_id: UUID, actor_id: UUID, args: s.Book) -> None:
     data = args.model_dump(include={"title", "start_at", "end_at", "timezone"})
     await conn.execute(
@@ -194,6 +233,7 @@ async def add_members(
     window: s.TimeWindow,
     roles: dict[UUID, str],
 ) -> None:
+    await lock_reservations(conn, set(roles), window)
     # Use a consistent order for contenders acquiring multiple calendar slots.
     pairs = [{"appointment_id": appointment_id, "user_id": key} for key in sorted(roles)]
     await conn.execute(

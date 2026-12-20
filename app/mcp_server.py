@@ -31,7 +31,10 @@ _DESCRIPTIONS = {
     "find_users": "Look up registered members by name. Clarify ambiguous matches before inviting.",
     "check_availability": "Check a time for the caller and all specified members without reserving.",
     "book_appointment": "Reserve a 5-minute to 8-hour meeting. Omit the caller from member_ids.",
-    "list_appointments": "List the caller's appointments, optionally filtering by time and status.",
+    "list_appointments": (
+        "List the caller's appointments by time and status. "
+        "For the next page pass next_cursor as cursor with the same filters."
+    ),
     "get_appointment": "Retrieve a visible appointment including members, status and version.",
     "reschedule_appointment": "Move a scheduled appointment and all its members to a new slot.",
     "cancel_appointment": "Cancel a scheduled appointment and release its time for all participants.",

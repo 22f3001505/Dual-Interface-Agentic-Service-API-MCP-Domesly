@@ -10,6 +10,8 @@ from scripts.demo import API, BASE, call
 
 
 def book_with_model(token: str, *, second_scenario: bool) -> None:
+    if not __debug__:
+        raise SystemExit("Run without optimization to verify real model responses.")
     start = (datetime.now(UTC) + timedelta(days=7, minutes=uuid4().int % 7200)).replace(
         second=0, microsecond=0
     )
@@ -30,7 +32,8 @@ def book_with_model(token: str, *, second_scenario: bool) -> None:
             f"Book a meeting from {start.isoformat()} to {finish.isoformat()} in UTC. "
             f'Use exactly "{title}" as the title. Invite {guest} and check availability first.'
         )
-    proposal = call(token, messages, {"message": prompt})["reply"]
+    preview = call(token, messages, {"message": prompt})
+    proposal = preview["reply"]
     print("Model proposal", proposal, flush=True)
     assert proposal.startswith("Book ") and guest in proposal and "Reply yes or no" in proposal
     runs = call(token, path + "/runs")
@@ -38,7 +41,9 @@ def book_with_model(token: str, *, second_scenario: bool) -> None:
     assert {"find_users", "check_availability"} <= read_tools, read_tools
     assert not any(row["event"]["status"] == "committed" for row in runs)
 
-    reply = call(token, messages, {"message": "Yes."})["reply"]
+    reply = call(token, messages, {"message": "Yes.", "proposal_id": preview["proposal_id"]})[
+        "reply"
+    ]
     match = re.search(r"ID ([a-f0-9-]{36})", reply)
     assert reply.startswith("Meeting booked") and match, reply
     appointment = API + "/api/v1/appointments/" + match[1]
@@ -52,15 +57,19 @@ def book_with_model(token: str, *, second_scenario: bool) -> None:
         attendance = call(token, messages, {"message": "Who is attending that meeting?"})["reply"]
         assert "Alice" in attendance and guest in attendance, attendance
         if second_scenario:
-            pending = call(token, messages, {"message": "Cancel that meeting."})["reply"]
+            preview = call(token, messages, {"message": "Cancel that meeting."})
+            pending = preview["reply"]
             assert pending.startswith("Cancel ") and "Reply yes or no" in pending, pending
             assert call(token, appointment)["status"] == "scheduled"
-            result = call(token, messages, {"message": "Yes."})["reply"]
+            result = call(
+                token, messages, {"message": "Yes.", "proposal_id": preview["proposal_id"]}
+            )["reply"]
             cancelled = call(token, appointment)["status"] == "cancelled"
             assert result.startswith("Meeting cancelled") and cancelled, result
     finally:
         if not cancelled:
-            assert call(token, appointment + "/cancel", {})["status"] == "cancelled"
+            cleanup = call(token, appointment + "/cancel", {})
+            assert cleanup["status"] == "cancelled"
     print(f"Real model, MCP, confirmation, conversation context and REST verified for {title}.")
 
 

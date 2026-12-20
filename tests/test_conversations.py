@@ -26,8 +26,10 @@ async def start(client):
     return "conversations/" + response.json()["id"]
 
 
-async def ask(client, path, prompt, key=None):
-    response = await client.post(path + "/messages", headers=turn(key), json={"message": prompt})
+async def ask(client, path, prompt, key=None, proposal=None):
+    response = await client.post(
+        path + "/messages", headers=turn(key), json={"message": prompt, "proposal_id": proposal}
+    )
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "completed", response.text
     return response.json()
@@ -58,9 +60,13 @@ async def test_multiturn_agent_and_persistent_audit(agent, api_url, user_ids):
     assert "11:00 AM" in (await ask(agent, path, "Move it to 11 AM."))["reply"]
     attendance = (await ask(agent, path, "Who is attending?"))["reply"]
     assert all(name in attendance for name in ("Alice", "Priya", "Rahul"))
-    assert "yes or no" in (await ask(agent, path, "Cancel that meeting."))["reply"]
+    preview = await ask(agent, path, "Cancel that meeting.")
+    assert "yes or no" in preview["reply"]
     assert (await agent.get(appointment)).json()["status"] == "scheduled"
-    assert "Meeting cancelled" in (await ask(agent, path, "Yes."))["reply"]
+    assert (
+        "Meeting cancelled"
+        in (await ask(agent, path, "Yes.", proposal=preview["proposal_id"]))["reply"]
+    )
     final = (await agent.get(appointment)).json()
     assert final["status"] == "cancelled" and final["version"] == 4
     assert final["start_at"].startswith(date + "T11:00:00")
@@ -103,8 +109,10 @@ async def test_actor_and_conversation_isolation_and_ambiguous_prompt(agent, othe
     assert "booked" in (await ask(agent, private, f"{day()} at 9 AM"))["reply"]
     assert "Which meeting" in (await ask(agent, another, "Add Priya."))["reply"]
     assert "no active confirmation" in (await ask(agent, another, "Yes"))["reply"]
-    await ask(agent, private, "Cancel it.")
-    assert "cancelled" in (await ask(agent, private, "yes"))["reply"]
+    preview = await ask(agent, private, "Cancel it.")
+    assert (
+        "cancelled" in (await ask(agent, private, "yes", proposal=preview["proposal_id"]))["reply"]
+    )
 
 
 async def test_no_freeform_injection_or_stale_confirmation(agent, api_url):
@@ -117,7 +125,8 @@ async def test_no_freeform_injection_or_stale_confirmation(agent, api_url):
     assert (await agent.get(appointment)).json()["status"] == "scheduled"
     assert "Which meeting" in (await ask(agent, path, "Cancel it."))["reply"]
     await ask(agent, path, "Show " + appointment.rsplit("/", 1)[1])
-    assert "yes or no" in (await ask(agent, path, "Cancel it."))["reply"]
+    preview = await ask(agent, path, "Cancel it.")
+    assert "yes or no" in preview["reply"]
     assert (
         await agent.patch(
             appointment + "/reschedule",
@@ -129,7 +138,7 @@ async def test_no_freeform_injection_or_stale_confirmation(agent, api_url):
             },
         )
     ).status_code == 200
-    assert "changed" in (await ask(agent, path, "yes"))["reply"]
+    assert "changed" in (await ask(agent, path, "yes", proposal=preview["proposal_id"]))["reply"]
     assert (await agent.get(appointment)).json()["status"] == "scheduled"
     assert (await agent.post(appointment + "/cancel", headers=turn())).status_code == 200
 

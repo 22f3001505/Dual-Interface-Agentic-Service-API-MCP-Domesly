@@ -133,6 +133,13 @@ async def _change(
         audit.changes = {"old_status": current.status, "new_status": "cancelled"}
     elif isinstance(args, s.Reschedule):
         _future(args)
+        if (
+            args.timezone == current.timezone
+            and args.start_at.astimezone(UTC) == current.start_at.astimezone(UTC)
+            and args.end_at.astimezone(UTC) == current.end_at.astimezone(UTC)
+        ):
+            raise Rejected(409, "invalid_state", "The appointment already uses this schedule.")
+        await repo.lock_reservations(conn, {member.id for member in current.members}, current, args)
         changes = args.model_dump(include=_SCHEDULE)
         audit.changes = {"before": current.model_dump(mode="json", include=_SCHEDULE)}
     elif isinstance(args, (s.AddMember, s.RemoveMember, s.UpdateMember)):
@@ -254,7 +261,11 @@ async def _record_outcome(audit: Audit, status: str, error_code: str | None = No
 
 def _db_error(exc: Exception) -> Rejected:
     state = getattr(getattr(exc, "orig", None), "sqlstate", None)
-    if state in {"23P01", "40P01"}:
+    if state == "40P01":
+        return Rejected(
+            503, "unavailable", "Concurrent update rolled back. Retry with the same key."
+        )
+    if state == "23P01":
         return Rejected(409, "conflict", "Calendar conflict. Check availability again.")
     return Rejected(503, "unavailable", "Outcome unavailable. Check operation status before retry.")
 

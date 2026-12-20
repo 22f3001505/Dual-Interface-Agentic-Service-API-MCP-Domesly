@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.db import pool_usage
 from app.identity import AUDIENCE, ISSUER, SECRETS, USERS
 
 PUBLIC = {
@@ -178,6 +179,9 @@ class Boundary:
                         "event": "http",
                         "service": self.service,
                         "status": status,
+                        "method": scope["method"],
+                        "route": getattr(scope.get("route"), "path", None),
+                        "db_checked_out": pool_usage(),
                         "failure": failure,
                         "actor_id": str(getattr(state, "actor_id", "")),
                         "request_id": str(state.request_id),

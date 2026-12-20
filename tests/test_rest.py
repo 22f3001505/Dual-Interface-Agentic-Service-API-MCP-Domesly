@@ -241,6 +241,31 @@ async def test_bound_text_and_calendar_filters(api: httpx.AsyncClient, start: da
     assert success(await api.get("appointments", params=filters))["appointments"] == []
 
 
+async def test_noop_reschedule_does_not_invalidate_a_pending_version(
+    api: httpx.AsyncClient, start: datetime
+) -> None:
+    local = booking(start) | {"timezone": "Asia/Kolkata"}
+    original = success(await api.post("appointments", json=local, headers=key()), 201)
+    path = f"appointments/{original['id']}"
+    for schedule in (
+        window(start) | {"timezone": "Asia/Kolkata"},
+        {field: original[field] for field in window(start)},
+    ):
+        edit = key()
+        same = await api.patch(f"{path}/reschedule?expected_version=1", headers=edit, json=schedule)
+        rejected(same, 409, "invalid_state")
+        rejected(await api.get(f"operations/{edit['Idempotency-Key']}"), 404, "not_found")
+    assert success(await api.get(path)) == original
+    assert len(success(await api.get(path + "/history"))["events"]) == 1
+
+    # Changing only the calendar timezone remains a meaningful edit.
+    changed = success(
+        await api.patch(f"{path}/reschedule?expected_version=1", headers=key(), json=window(start))
+    )
+    assert changed["version"] == 2 and changed["timezone"] == "UTC"
+    success(await api.post(f"{path}/cancel", headers=key()))
+
+
 async def test_auth_validation_and_request_bounds(api: httpx.AsyncClient, start: datetime) -> None:
     no_auth = api.build_request("GET", "appointments")
     del no_auth.headers["Authorization"]
@@ -307,3 +332,20 @@ async def test_ambiguous_preconditions_cannot_cancel_or_consume_a_retry_key(
     assert len(success(await api.get(f"{path}/history"))["events"]) == 1
     confirmed = await api.post(f"{path}/cancel?expected_version=1", json={}, headers=header)
     assert success(confirmed)["status"] == "cancelled"
+
+
+async def test_range_filter_keeps_an_eight_hour_overlap_and_excludes_an_adjacent_end(api, start):
+    end = start + timedelta(hours=8)
+    body = booking(start) | {"end_at": end.isoformat()}
+    item = success(await api.post("appointments", json=body, headers=key()), 201)
+    try:
+        for left, expected in [(end - timedelta(microseconds=1), [item]), (end, [])]:
+            params = {
+                "start_at": left.isoformat(),
+                "end_at": (end + timedelta(minutes=1)).isoformat(),
+                "status": "scheduled",
+            }
+            actual = success(await api.get("appointments", params=params))
+            assert actual["appointments"] == expected
+    finally:
+        success(await api.post(f"appointments/{item['id']}/cancel", headers=key()))

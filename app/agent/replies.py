@@ -9,7 +9,7 @@ ERRORS = {
     "conflict": "That time or member conflicts with the current schedule.",
     "forbidden": "Only the organizer can change that meeting.",
     "not_found": "I couldn't find that meeting or participant.",
-    "invalid_state": "That meeting can no longer be changed.",
+    "invalid_state": "No change was made. Check the current meeting status, time and members.",
     "version_conflict": "The meeting has changed. Please review it and try again.",
     "validation": "Please check the meeting details, date, timezone and duration.",
     "idempotency_conflict": "That request ID was already used for a different change.",
@@ -62,16 +62,18 @@ def preview(action: Action, meeting: Data, names: dict[str, str]) -> str:
         }[action.name]
         role = f" as {args.get('role', 'required')}" if verb != "Remove" else ""
         proposal = f"{verb} {names[args['user_id']]}{role} for {target}"
-    return f"{proposal}? Reply yes or no within 5 minutes."
+    return f"{proposal}? Reply yes or no within 5 minutes and include the returned proposal_id."
 
 
-def render(action: Action, data: Data) -> str:
+def render(action: Action, data: Data, *, names: dict[str, str] | None = None) -> str:
     name = action.name
     if name == "find_users":
         return ", ".join(user["name"] for user in data["users"]) or "No matching users."
     if name == "check_availability":
         status = "available" if data["available"] else "unavailable"
-        return f"The requested participants are {status} on {_when(action.arguments)}."
+        guests = [(names or {})[user] for user in action.arguments.get("member_ids", [])]
+        group = "you and " + ", ".join(guests) if guests else "you"
+        return f"The slot on {_when(action.arguments)} is {status} for {group}."
     if name == "appointment_history":
         return (
             "\n".join(f"{event['created_at']} {event['tool']}" for event in data["events"])
@@ -80,10 +82,7 @@ def render(action: Action, data: Data) -> str:
     if name == "list_appointments":
         meetings = data["appointments"]
         return (
-            "\n".join(
-                f"{m['title']} ({m['status']}) · {_when(m)} · {m['id']}" for m in meetings[:10]
-            )
-            + ("\nShowing the first 10 matches." if len(meetings) > 10 else "")
+            "\n".join(f"{m['title']} ({m['status']}) · {_when(m)} · {m['id']}" for m in meetings)
             or "No matching meetings."
         )
     attendees = ", ".join(f"{m['name']} ({m['role']})" for m in data["members"])

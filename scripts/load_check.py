@@ -5,23 +5,33 @@ import os
 import re
 import statistics
 import subprocess
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.identity import USERS
+from scripts.calendar_benchmark import (
+    HISTORY,
+    database_metrics,
+    mcp_page_timings,
+    page_timings,
+    verify_metrics,
+)
+from scripts.recovery import admin_sql, require_disposable
 
+PEOPLE = ("Alice", "Sam", "Priya", "Rahul")
 SERVICES = ("api", "mcp", "agent", "postgres")
 MEMORY_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4}
 
 
 def credentials() -> list[dict[str, str]]:
-    people = ("Alice", "Sam", "Priya", "Rahul")
     return [
         {
             "Authorization": "Bearer "
@@ -30,7 +40,7 @@ def credentials() -> list[dict[str, str]]:
                 text=True,
             ).strip(),
         }
-        for name in people
+        for name in PEOPLE
     ]
 
 
@@ -130,23 +140,69 @@ async def monitor() -> AsyncIterator[dict[str, Usage]]:
         await reader
 
 
-async def main(seconds: int, lanes: int = 4) -> None:
-    if not os.getenv("COMPOSE_PROJECT_NAME", "").startswith("domesly-check-"):
-        raise SystemExit("Use DOMESLY_LOAD_SECONDS=60 scripts/check.sh to isolate test data.")
-    if not __debug__:
-        raise SystemExit("Run without Python optimization so correctness checks remain active.")
-    if seconds < 2 or not 1 <= lanes <= 5:
-        raise SystemExit("Use at least two seconds and 1–5 lanes.")
+async def private_calendars(
+    client: httpx.AsyncClient, api: str, people: list[dict[str, str]], zone: ZoneInfo
+) -> list[str]:
+    """Each actor has a different private appointment at the exact same time."""
+    start = datetime.now(zone).replace(hour=13, minute=0, second=0, microsecond=0) + timedelta(
+        days=1
+    )
+    ids = []
+    for actor, headers in zip(PEOPLE, people, strict=True):
+        response = await client.post(
+            api + "/appointments",
+            headers=headers | key(),
+            json={
+                "title": f"Private calendar {actor}",
+                "timezone": zone.key,
+                "start_at": start.isoformat(),
+                "end_at": (start + timedelta(minutes=30)).isoformat(),
+            },
+        )
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+    assert len(set(ids)) == len(PEOPLE)
+    return ids
+
+
+def verify_calendar(actor: str, appointment: str, listing: str, attendance: str) -> None:
+    assert re.findall(r"\b[a-f0-9-]{36}\b", listing) == [appointment], listing
+    assert f"Private calendar {actor} (scheduled)" in listing, listing
+    assert attendance == f"Attending: {actor} (organizer).", attendance
+
+
+def batch_budget(lanes: int) -> int:
+    # Each actor makes three agent requests every other batch. In the worst
+    # case a single organizer wins every race, with four REST calls per lane.
+    # Reserve one REST request for the private calendar fixture.
+    return min(40, 599 // (4 * lanes))
+
+
+async def main(seconds: int, lanes: int = 4, interval_ms: int = 2000) -> None:
+    require_disposable()
+    if not 2 <= seconds <= 1800 or not 1 <= lanes <= 5 or not 0 <= interval_ms <= 2000:
+        raise SystemExit("Use 2–1800 seconds, 1–5 lanes and an interval of 0–2000 ms.")
     api = f"http://127.0.0.1:{os.environ['API_PORT']}/api/v1"
     agent = f"http://127.0.0.1:{os.environ['AGENT_PORT']}/api/v1"
     people = credentials()
     scheduling: list[float] = []
     conversation: list[float] = []
     requests = Requests()
-    start = datetime.now(UTC).replace(microsecond=0) + timedelta(days=365)
+    # Keep synthetic races outside the calendar ranges used by integration tests.
+    start = datetime(2400, 1, 1, tzinfo=UTC)
+    admin_sql(HISTORY)
     async with httpx.AsyncClient(
         limits=httpx.Limits(max_connections=16), timeout=12, trust_env=False
     ) as client:
+        pages = await page_timings(client, api, people[PEOPLE.index("Priya")])
+        mcp = f"http://127.0.0.1:{os.environ['MCP_PORT']}/mcp"
+        pages["MCP cursor"] = await mcp_page_timings(mcp, people[PEOPLE.index("Priya")])
+        for name, timings in pages.items():
+            print(f"10k calendar page ({name}):", latency(timings), flush=True)
+        # Avoid crossing local midnight during a bounded run.
+        zone = ZoneInfo("UTC" if datetime.now(UTC).hour < 22 else "Asia/Kolkata")
+        appointments = await private_calendars(client, api, people, zone)
+        before = database_metrics()
 
         async def race(offset: int) -> None:
             begins = start + timedelta(hours=offset)
@@ -187,48 +243,77 @@ async def main(seconds: int, lanes: int = 4) -> None:
             scheduling.append((monotonic() - began) * 1000)
 
         async def inspect_calendar(index: int) -> None:
-            headers = people[index % len(people)]
+            actor = index % len(people)
+            headers = people[actor]
             began = monotonic()
             created = await requests.measure(
-                client.post(agent + "/conversations", headers=headers, json={"timezone": "UTC"})
+                client.post(agent + "/conversations", headers=headers, json={"timezone": zone.key})
             )
             assert created.status_code == 201, created.text
-            path = agent + "/conversations/" + created.json()["id"]
-            reply = await requests.measure(
-                client.post(
-                    path + "/messages",
-                    headers=headers | key(),
-                    json={"message": "List my appointments tomorrow."},
-                    timeout=65,
+            path = agent + "/conversations/" + created.json()["id"] + "/messages"
+
+            async def ask(message: str) -> str:
+                reply = await requests.measure(
+                    client.post(
+                        path, headers=headers | key(), json={"message": message}, timeout=65
+                    )
                 )
-            )
-            assert reply.status_code == 200 and reply.json()["status"] == "completed", reply.text
-            assert reply.json()["reply"].startswith("No matching meetings"), reply.text
+                assert reply.status_code == 200 and reply.json()["status"] == "completed", (
+                    reply.text
+                )
+                return str(reply.json()["reply"])
+
+            listing = await ask("List my appointments tomorrow.")
+            roster = await ask("Who is attending?")
+            verify_calendar(PEOPLE[actor], appointments[actor], listing, roster)
             conversation.append((monotonic() - began) * 1000)
 
         async with monitor() as usage:
             t0 = monotonic()
-            for batch in range((seconds + 1) // 2):
+            batch = 0
+            report_at = t0 + 30
+            completed: deque[float] = deque(maxlen=batch_budget(lanes))
+            quota_wait = 0.0
+            # Closed-loop batches bound outstanding work even for a slow live model.
+            while monotonic() < t0 + seconds:
+                if len(completed) == completed.maxlen:
+                    # Count from completion so even a slow batch cannot cause a
+                    # burst beyond the per-actor rolling minute allowance.
+                    delay = min(t0 + seconds, completed[0] + 60) - monotonic()
+                    if delay > 0:
+                        quota_wait += delay
+                        await asyncio.sleep(delay)
+                        if monotonic() >= t0 + seconds:
+                            break
+                began = monotonic()
                 await asyncio.gather(
-                    *(race(lanes * batch + lane) for lane in range(lanes)), inspect_calendar(batch)
+                    *(race(lanes * batch + lane) for lane in range(lanes)),
+                    inspect_calendar(2 * batch),
+                    inspect_calendar(2 * batch + 1),
                 )
-                deadline = t0 + min(seconds, 2 * (batch + 1))
+                completed.append(monotonic())
+                batch += 1
+                deadline = min(t0 + seconds, began + interval_ms / 1000)
                 await asyncio.sleep(max(0, deadline - monotonic()))
-                if (batch + 1) % 15 == 0:
+                if monotonic() >= report_at:
                     print(
                         f"Load progress: {len(scheduling)} contested slots and "
                         f"{len(conversation)} agent workflows.",
                         flush=True,
                     )
+                    report_at = monotonic() + 30
             elapsed = monotonic() - t0
 
+    metrics = verify_metrics(before, database_metrics(), len(scheduling), len(conversation))
+    print("Database outcomes:", metrics)
+    print(f"Wait for rolling quota: {quota_wait:.2f}s included in elapsed time.")
     assert len(requests.rest) == len(scheduling) * 5
-    assert len(requests.agent) == len(conversation) * 2
+    assert len(requests.agent) == len(conversation) * 3
     total = len(requests.rest) + len(requests.agent)
     print(
         f"Mixed load: {len(scheduling)} contested slots, {len(conversation)} agent workflows, "
         f"{total} public requests in {elapsed:.1f}s ({total / elapsed:.2f} req/s). "
-        f"{lanes} lanes, peak {requests.peak} requests in flight. "
+        f"{lanes} race lanes and two agent lanes, peak {requests.peak} requests in flight. "
         f"Every race had one winner. Zero unexpected failures."
     )
     print("REST workflows:", latency(scheduling))
@@ -246,6 +331,8 @@ async def main(seconds: int, lanes: int = 4) -> None:
 if __name__ == "__main__":
     asyncio.run(
         main(
-            int(os.getenv("DOMESLY_LOAD_SECONDS", "60")), int(os.getenv("DOMESLY_LOAD_LANES", "4"))
+            int(os.getenv("DOMESLY_LOAD_SECONDS", "60")),
+            int(os.getenv("DOMESLY_LOAD_LANES", "4")),
+            int(os.getenv("DOMESLY_LOAD_INTERVAL_MS", "2000")),
         )
     )

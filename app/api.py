@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field, field_validator
 
 from app import scheduling, schemas
-from app.web import make_app, router
+from app.web import NoQuery, make_app, router
 
 app = make_app("api")
 api = router()
@@ -60,11 +60,6 @@ async def _dispatch(request: Request, tool: str, **arguments: Any) -> Response:
                 {"error": {"code": "validation", "message": "This operation takes no body."}},
                 status_code=422,
             )
-    if tool in {"book_appointment", "check_availability"} and request.query_params:
-        return JSONResponse(
-            {"error": {"code": "validation", "message": "Unexpected query parameters."}},
-            status_code=422,
-        )
     state = request.state
     result = await scheduling.execute(
         tool,
@@ -82,7 +77,7 @@ async def _dispatch(request: Request, tool: str, **arguments: Any) -> Response:
 
 @api.post("/appointments", status_code=201, response_model=schemas.Appointment)
 async def book_appointment(
-    request: Request, operation_id: OperationID, body: schemas.BookBody
+    request: Request, operation_id: OperationID, body: schemas.BookBody, _query: NoQuery
 ) -> Response:
     """Reserve a time slot for the caller and the specified members."""
     return await _dispatch(
@@ -94,12 +89,12 @@ async def book_appointment(
 async def list_appointments(
     request: Request, filters: Annotated[CalendarFilters, Query()]
 ) -> Response:
-    """List appointments in the caller's calendar."""
+    """List appointments in start time and ID order. Use next_cursor with the same filters."""
     return await _dispatch(request, "list_appointments", **filters.model_dump())
 
 
 @api.get("/appointments/{appointment_id}", response_model=schemas.Appointment)
-async def get_appointment(request: Request, appointment_id: UUID) -> Response:
+async def get_appointment(request: Request, appointment_id: UUID, _query: NoQuery) -> Response:
     return await _dispatch(request, "get_appointment", appointment_id=appointment_id)
 
 
@@ -140,7 +135,7 @@ async def cancel_appointment(
 
 
 @api.get("/appointments/{appointment_id}/members", response_model=schemas.Members)
-async def list_meeting_members(request: Request, appointment_id: UUID) -> Response:
+async def list_meeting_members(request: Request, appointment_id: UUID, _query: NoQuery) -> Response:
     return await _dispatch(request, "list_meeting_members", appointment_id=appointment_id)
 
 
@@ -203,7 +198,9 @@ async def remove_meeting_member(
 
 
 @api.post("/availability/check", response_model=schemas.Available)
-async def check_availability(request: Request, body: schemas.Availability) -> Response:
+async def check_availability(
+    request: Request, body: schemas.Availability, _query: NoQuery
+) -> Response:
     """Check shared availability without making a reservation."""
     return await _dispatch(request, "check_availability", **body.model_dump())
 
@@ -215,13 +212,13 @@ async def find_users(request: Request, filters: Annotated[schemas.FindUsers, Que
 
 
 @api.get("/operations/{operation_id}", response_model=schemas.Operation)
-async def get_operation_status(request: Request, operation_id: UUID) -> Response:
+async def get_operation_status(request: Request, operation_id: UUID, _query: NoQuery) -> Response:
     """Look up the caller's committed mutation by its idempotency key."""
     return await _dispatch(request, "get_operation_status", operation_id=operation_id)
 
 
 @api.get("/appointments/{appointment_id}/history", response_model=schemas.Events)
-async def appointment_history(request: Request, appointment_id: UUID) -> Response:
+async def appointment_history(request: Request, appointment_id: UUID, _query: NoQuery) -> Response:
     return await _dispatch(request, "appointment_history", appointment_id=appointment_id)
 
 

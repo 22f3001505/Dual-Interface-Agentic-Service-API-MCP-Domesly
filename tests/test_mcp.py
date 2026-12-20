@@ -160,6 +160,7 @@ async def test_tool_lifecycle_and_rest_replay(
         ("find_users", {"query": "Sam", "actor_id": "untrusted-text"}),
         ("list_appointments", {"limit": 101}),
         ("list_appointments", {"limit": True}),
+        ("list_appointments", {"cursor": "untrusted-text"}),
         ("cancel_appointment", {"appointment_id": str(uuid4())}),
         ("execute_sql", {"sql": "untrusted-text"}),
     ],
@@ -183,6 +184,34 @@ async def test_transport_boundary(mcp_url: str, headers: dict[str, str]) -> None
         assert invalid_origin.status_code == 403
     async with connect(mcp_url, {**headers, "Origin": mcp_url.removesuffix("/mcp")}) as session:
         assert len((await session.list_tools()).tools) == 13
+
+
+async def test_equal_start_times_page_across_rest_and_mcp_without_leaking_another_calendar(
+    api_url: str, mcp_url: str, headers: dict[str, str], other_headers: dict[str, str]
+) -> None:
+    start = datetime(2290, 1, 1, tzinfo=UTC) + timedelta(seconds=uuid4().int % 100_000_000)
+    filters = {"start_at": start.isoformat(), "end_at": (start + timedelta(minutes=15)).isoformat()}
+    async with (
+        connect(mcp_url, headers) as session,
+        httpx.AsyncClient(base_url=api_url + "/", headers=headers, trust_env=False) as api,
+    ):
+        ids = []
+        for _ in range(3):
+            booked = await call(session, "book_appointment", **filters, timezone="UTC", title="Tie")
+            ids.append(booked["id"])
+            await call(session, "cancel_appointment", appointment_id=booked["id"])
+        query = {**filters, "limit": 1, "status": "cancelled"}
+        first = (await api.get("appointments", params=query)).json()
+        assert first["next_cursor"]
+        second = await call(session, "list_appointments", **query, cursor=first["next_cursor"])
+        assert second["next_cursor"]
+        end = {**query, "cursor": second["next_cursor"]}
+        third = (await api.get("appointments", params=end)).json()
+        assert third["next_cursor"] is None
+        assert [p["appointments"][0]["id"] for p in (first, second, third)] == sorted(ids)
+        assert (await api.get("appointments", params={**end, "offset": 1})).status_code == 422
+        outsider = await api.get("appointments", params=end, headers=other_headers)
+        assert outsider.json() == {"appointments": [], "next_cursor": None}
 
 
 async def test_rest_and_mcp_competing_for_one_guest(

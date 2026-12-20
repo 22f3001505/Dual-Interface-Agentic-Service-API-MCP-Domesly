@@ -87,20 +87,43 @@ async def test_maximum_calendar_page_uses_two_bounded_queries() -> None:
             for number, person in enumerate(participants)
         )
     first = MagicMock()
-    first.mappings.return_value.all.return_value = meetings
+    # One extra row advertises another page. Its roster must stay out of this batch.
+    first.mappings.return_value.all.return_value = [*meetings, {"id": uuid4()}]
     connection = AsyncMock()
     connection.execute.side_effect = [first, attendees]
     page = await repository.list_appointments(connection, owner, s.ListAppointments(limit=100))
     assert len(page.appointments) == 100
+    assert page.next_cursor is not None
+    assert s.ListAppointments(cursor=page.next_cursor).position == (
+        meetings[-1]["start_at"],
+        meetings[-1]["id"],
+    )
     assert all(
         len(item.members) == 21 and item.members[0].id == owner for item in page.appointments
     )
     assert connection.execute.await_count == 2
     dialect = create_mock_engine("postgresql+psycopg://", MagicMock()).dialect
-    for call, limit in zip(connection.execute.await_args_list, (100, 2100), strict=True):
+    for call, limit in zip(connection.execute.await_args_list, (101, 2100), strict=True):
         query = call.args[0].compile(dialect=dialect, compile_kwargs={"render_postcompile": True})
         validate_read(str(query), query.params)
         assert limit in query.params.values()
+
+
+def test_cursor_encodes_the_instant_without_rounding_or_wall_time_ambiguity() -> None:
+    zone = ZoneInfo("America/New_York")
+    start = datetime(2030, 11, 3, 1, 30, 0, 321789, tzinfo=zone, fold=1)
+    meeting = uuid4()
+    cursor = s.calendar_cursor(start, meeting)
+    assert s.ListAppointments(cursor=cursor).position == (start.astimezone(UTC), meeting)
+    assert cursor != s.calendar_cursor(start.replace(fold=0), meeting)
+    with pytest.raises(ValidationError, match="nonzero offset"):
+        s.ListAppointments(cursor=cursor, offset=1)
+
+
+@pytest.mark.parametrize("cursor", ["", "v1." + "A" * 31, "v1." + "f" * 32, "v1." + "!" * 32])
+def test_invalid_or_out_of_range_cursors_are_rejected(cursor: str) -> None:
+    with pytest.raises(ValidationError):
+        s.ListAppointments(cursor=cursor)
 
 
 async def test_history_authorizes_without_hydrating_member_details(
@@ -272,3 +295,29 @@ async def test_rest_and_mcp_racing_the_same_version_commit_one_move(
                 assert availability.json() == {"available": index != hour}
         finally:
             await client.post(path + "/cancel", headers={"Idempotency-Key": str(uuid4())})
+
+
+def test_reservation_locks_order_unique_keys_for_the_exact_utc_days():
+    a, b = uuid4(), uuid4()
+
+    def window(start, end):
+        return s.TimeWindow(start_at=start, end_at=end, timezone="Asia/Kolkata")
+
+    upto_midnight = window("2040-06-21T05:00:00+05:30", "2040-06-21T05:30:00+05:30")
+    from_midnight = window("2040-06-21T05:30:00+05:30", "2040-06-21T06:00:00+05:30")
+    across = window("2040-06-21T05:15:00+05:30", "2040-06-21T05:45:00+05:30")
+    locks = repository.reservation_keys
+    assert set(locks({a}, upto_midnight)).isdisjoint(locks({a}, from_midnight))
+    both = locks({a, b}, across)
+    assert len(both) == 4 and both == sorted(set(both))
+    assert both == locks({b, a}, from_midnight, upto_midnight)
+    assert set(locks({a}, from_midnight)) < set(both)
+    assert all(0 <= key < 2**63 for key in both)
+
+
+def test_database_deadlock_is_not_proof_of_an_occupied_slot():
+    exc = Exception()
+    exc.orig = SimpleNamespace(sqlstate="40P01")
+    failure = scheduling._db_error(exc)
+    assert failure.status == 503 and failure.code == "unavailable"
+    assert "same key" in str(failure)

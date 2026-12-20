@@ -1,18 +1,19 @@
 """Common HTTP lifecycle, probes, authentication and public error responses."""
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager, nullcontext
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException
 
 from app import __version__, auth, db
-from app.schemas import Error
+from app.schemas import Error, Schema
 
 if TYPE_CHECKING:
     from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -20,6 +21,13 @@ if TYPE_CHECKING:
 
 class Failure(BaseModel):
     error: Error
+
+
+class EmptyQuery(Schema):
+    """Reject unexpected fields on endpoints that have no query parameters."""
+
+
+NoQuery = Annotated[EmptyQuery, Query()]
 
 
 PROBE_TIMEOUT = 3.0
@@ -35,7 +43,7 @@ def router() -> APIRouter:
         prefix="/api/v1",
         dependencies=[Depends(HTTPBearer(auto_error=False))],
         responses={
-            status: {"model": Failure} for status in (401, 403, 404, 409, 413, 422, 429, 503)
+            status: {"model": Failure} for status in (401, 403, 404, 405, 409, 413, 422, 429, 503)
         },
     )
 
@@ -45,12 +53,21 @@ def make_app(
     *,
     readiness: Callable[[], Awaitable[bool]] = scheduler_ready,
     transport: "StreamableHTTPSessionManager | None" = None,
+    maintenance: Callable[[], Coroutine[object, object, None]] | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
-            async with transport.run() if transport else nullcontext():
-                yield
+            async with (
+                transport.run() if transport else nullcontext(),
+                asyncio.TaskGroup() as group,
+            ):
+                worker = group.create_task(maintenance()) if maintenance else None
+                try:
+                    yield
+                finally:
+                    if worker:
+                        worker.cancel()
         finally:
             await db.dispose()
 
@@ -77,6 +94,29 @@ def make_app(
         if not healthy:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return JSONResponse({"status": "ready"})
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+        # Routing and body parsing can fail before a domain handler runs.
+        # Preserve protocol headers such as Allow without relaying request details.
+        code, message = {
+            400: ("bad_request", "Invalid request."),
+            404: ("not_found", "Route not found."),
+            405: ("method_not_allowed", "Method not allowed."),
+        }.get(exc.status_code, ("http_error", "Unable to process this request."))
+        headers = dict(exc.headers or {})
+        if exc.status_code == 405 and service != "mcp":
+            # Starlette reports only the first route on a shared path. Use the
+            # same cached methods that we advertise to REST clients.
+            path = getattr(request.scope.get("route"), "path", None)
+            methods = app.openapi()["paths"].get(path, {})
+            if methods:
+                headers["Allow"] = ", ".join(sorted(method.upper() for method in methods))
+        return JSONResponse(
+            {"error": {"code": code, "message": message}},
+            status_code=exc.status_code,
+            headers=headers,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:

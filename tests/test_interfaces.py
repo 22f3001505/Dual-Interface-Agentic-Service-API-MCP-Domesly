@@ -70,6 +70,40 @@ async def test_rest_validation_is_bounded_and_private(monkeypatch: pytest.Monkey
         assert "Idempotency-Key" in invalid.json()["error"]["message"]
 
 
+async def test_unknown_route_fields_and_http_failures_use_the_shared_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(auth, "authenticate", lambda _: (uuid4(), "test"))
+    execute = AsyncMock()
+    monkeypatch.setattr(api.scheduling, "execute", execute)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api.app), base_url="http://testserver/api/v1/"
+    ) as client:
+        item = f"appointments/{uuid4()}"
+        for path in (
+            item + "?private=true",
+            item + "/members?limit=0",
+            item + "/history?offset=999",
+            f"operations/{uuid4()}?offset=1",
+            "appointments?cursor=private",
+            "users?query=Alice&private=true",
+        ):
+            result = await client.get(path)
+            assert result.status_code == 422
+            assert result.json()["error"]["code"] == "validation"
+            assert "private" not in result.text
+        missing = await client.get("private")
+        assert missing.status_code == 404 and missing.json()["error"]["code"] == "not_found"
+        assert "private" not in missing.text
+        wrong_method = await client.put(item + "/members")
+        assert wrong_method.status_code == 405
+        assert wrong_method.json()["error"]["code"] == "method_not_allowed"
+        assert set(wrong_method.headers["Allow"].split(", ")) == {"GET", "POST"}
+        execute.assert_not_awaited()
+
+
 def test_http_adapter_does_not_load_the_agent_or_mcp_sdk() -> None:
     import subprocess
     import sys

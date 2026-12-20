@@ -61,11 +61,17 @@ def demo(restart: bool) -> None:
         ("Cancel it.", "Cancel the meeting"),
         ("Yes.", "Meeting cancelled"),
     ]
+    proposal_id = None
     for i, (prompt, expected) in enumerate(prompts):
         if restart and i == 3:
             restart_agent()
         print("You →", prompt, flush=True)
-        reply = call(token, url + "/messages", {"message": prompt})["reply"]
+        body = {"message": prompt}
+        if proposal_id:
+            body["proposal_id"] = proposal_id
+        response = call(token, url + "/messages", body)
+        proposal_id = response.get("proposal_id")
+        reply = response["reply"]
         print("Domesly →", reply)
         if not reply.startswith(expected):
             raise SystemExit("Unexpected response. Check demo mode and tomorrow's calendar.")
