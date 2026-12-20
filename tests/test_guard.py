@@ -16,6 +16,8 @@ USERS = "SELECT users.id FROM users"
         USERS,
         USERS + " LIMIT ALL",
         USERS + " LIMIT 2101",
+        USERS + " LIMIT $1",
+        USERS + " WHERE users.id = %(actor)s::uuid LIMIT $0",
         USERS + " LIMIT 1 FOR UPDATE",
         USERS + " LIMIT 1; DROP TABLE users",
         USERS + " UNION " + USERS + " LIMIT 1",

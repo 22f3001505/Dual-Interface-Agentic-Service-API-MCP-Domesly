@@ -20,12 +20,26 @@ ERRORS = {
 }
 
 
+def _clock(value: datetime, *, offset: bool) -> str:
+    seconds = ":%S.%f" if value.microsecond else ":%S" if value.second else ""
+    return value.strftime("%I:%M" + seconds + " %p" + (" UTC%z" if offset else ""))
+
+
 def _when(data: Data) -> str:
     zone = ZoneInfo(data["timezone"])
     start = datetime.fromisoformat(data["start_at"]).astimezone(zone)
     end = datetime.fromisoformat(data["end_at"]).astimezone(zone)
-    finish = end.strftime("%I:%M %p" if start.date() == end.date() else "%Y-%m-%d %I:%M %p")
-    return f"{start:%Y-%m-%d %I:%M %p}–{finish} {zone.key}"
+    # A repeated local hour can describe two different instants, even when
+    # the entire appointment takes place on one side of the transition.
+    offset = start.utcoffset() != end.utcoffset() or any(
+        value.utcoffset() != value.replace(fold=1 - value.fold).utcoffset()
+        for value in (start, end)
+    )
+    end_day = f"{end:%Y-%m-%d} " if start.date() != end.date() else ""
+    return (
+        f"{start:%Y-%m-%d} {_clock(start, offset=offset)}–"
+        f"{end_day}{_clock(end, offset=offset)} {zone.key}"
+    )
 
 
 def preview(action: Action, meeting: Data, names: dict[str, str]) -> str:

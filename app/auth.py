@@ -8,8 +8,10 @@ from functools import cache
 from uuid import UUID, uuid4
 
 import jwt
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from starlette.applications import Starlette
-from starlette.datastructures import Headers, MutableHeaders, State
+from starlette.datastructures import Headers, MutableHeaders, QueryParams, State
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -28,8 +30,11 @@ BODY_LIMIT = 64 * 1024
 
 
 @cache
-def verification_key() -> bytes:
-    return (SECRETS / "public/verification.pem").read_bytes()
+def verification_key() -> Ed25519PublicKey:
+    key = load_pem_public_key((SECRETS / "public/verification.pem").read_bytes())
+    if not isinstance(key, Ed25519PublicKey):
+        raise ValueError("Expected an Ed25519 public key")
+    return key
 
 
 def authenticate(headers: Headers) -> tuple[UUID, str]:
@@ -52,6 +57,13 @@ def authenticate(headers: Headers) -> tuple[UUID, str]:
     if actor not in USERS.values():
         raise ValueError
     return actor, token
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> None:
+    # This preflight needs only field names. A normal JSON decoder silently
+    # keeps the last value when a client sends the same field twice.
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("Repeated JSON field")
 
 
 class Boundary:
@@ -104,6 +116,15 @@ class Boundary:
                 return await reject(401, "unauthorized", "A valid access token is required.")
             if self.throttled(state.actor_id, start):
                 return await reject(429, "rate_limit", "Too many requests. Retry later.")
+            # These contracts have no repeated fields. Never choose one of two
+            # conflicting retry keys, version preconditions or trace identities.
+            unique = ("idempotency-key", "x-correlation-id", "x-conversation-id")
+            if any(len(headers.getlist(name)) > 1 for name in unique):
+                return await reject(422, "validation", "Repeated request header.")
+            if self.service != "mcp" and scope["query_string"]:
+                query = QueryParams(scope["query_string"])
+                if len(query.multi_items()) != len(query):
+                    return await reject(422, "validation", "Repeated query parameter.")
             try:
                 if "x-correlation-id" in headers:
                     state.correlation_id = UUID(headers["x-correlation-id"])
@@ -124,6 +145,14 @@ class Boundary:
                         return await reject(413, "body_too_large", "Request exceeds 64 KiB.")
                     if not part.get("more_body", False):
                         break
+            if body:
+                try:
+                    json.loads(body, object_pairs_hook=_unique_fields)
+                except json.JSONDecodeError:
+                    # Let the API or MCP transport return its native parse error.
+                    pass
+                except (ValueError, RecursionError):
+                    return await reject(422, "validation", "Ambiguous or invalid JSON fields.")
             buffered = True
 
             async def replay() -> Message:

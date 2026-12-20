@@ -199,3 +199,26 @@ async def test_expiry_and_abandoned_turn_recovery(agent):
     assert (await agent.get(path + "/messages")).status_code == 404
     await start(agent)
     assert fixture("SELECT count(*) FROM turns WHERE id=:'tid';") == "0"
+
+
+async def test_titled_booking_and_move_clarification_survive_separate_turns(agent, api_url):
+    path = await start(agent)
+    date = str((datetime(2290, 1, 1) + timedelta(days=uuid4().int % 2000)).date())
+    initial = await ask(agent, path, f"Book a call titled Roadmap with Rahul, Priya on {date}.")
+    assert "date and time" in initial["reply"]
+    booked = await ask(agent, path, "10 AM")
+    assert "Meeting booked" in booked["reply"]
+    operation = uuid5(UUID(booked["turn_id"]), "mutation")
+    snapshot = (await agent.get(f"{api_url}/operations/{operation}")).json()["result"]
+    appointment = f"{api_url}/appointments/{snapshot['id']}"
+    try:
+        assert snapshot["title"] == "Roadmap"
+        assert {m["name"] for m in snapshot["members"]} == {"Alice", "Rahul", "Priya"}
+        assert "AM or PM" in (await ask(agent, path, "Move it to eleven."))["reply"]
+        assert (await agent.get(appointment)).json()["version"] == 1
+        assert "rescheduled" in (await ask(agent, path, "AM"))["reply"]
+        moved = (await agent.get(appointment)).json()
+        assert moved["start_at"].startswith(date + "T11:00:00")
+        assert moved["version"] == 2 and moved["members"] == snapshot["members"]
+    finally:
+        assert (await agent.post(appointment + "/cancel", headers=turn())).status_code == 200

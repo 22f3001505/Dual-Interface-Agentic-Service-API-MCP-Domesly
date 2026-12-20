@@ -1,4 +1,4 @@
-.PHONY: setup up demo check lint test down
+.PHONY: setup up demo check lint test down benchmark
 
 setup:
 	uv sync --locked
@@ -22,3 +22,6 @@ test:
 
 down:
 	docker compose down
+
+benchmark: setup
+	scripts/check.sh --benchmark

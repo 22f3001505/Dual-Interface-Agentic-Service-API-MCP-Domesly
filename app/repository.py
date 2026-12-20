@@ -100,6 +100,19 @@ async def get_appointment(
     return (await _hydrate(conn, rows))[0] if rows else None
 
 
+async def visible_version(
+    conn: AsyncConnection, appointment_id: UUID, actor_id: UUID
+) -> int | None:
+    """Authorize a history read or distinguish a guest from a nonparticipant."""
+    stmt = (
+        select(appointments.c.version)
+        .join(members)
+        .where(appointments.c.id == appointment_id, members.c.user_id == actor_id)
+        .limit(1)
+    )
+    return await conn.scalar(stmt)
+
+
 async def list_appointments(
     conn: AsyncConnection, actor_id: UUID, filters: s.ListAppointments
 ) -> s.Appointments:

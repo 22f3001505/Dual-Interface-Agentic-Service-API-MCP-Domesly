@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
@@ -15,6 +16,7 @@ from mcp.types import Tool
 
 Data = dict[str, Any]
 MAX_CONTEXT_CHARS = 24_000
+MAX_PROVIDER_BYTES = 1_048_576
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,21 @@ class Turn:
     turn_id: UUID
     observations: list[tuple[Action, Data]] = field(default_factory=list)
 
+    # Turn-local feedback only. Never persist it as a confirmed roster.
+    roster_correction: tuple[str, ...] = ()
+
+    def resolved_users(self) -> dict[str, str]:
+        return {
+            user["id"]: user["name"]
+            for action, result in self.observations
+            if action.name == "find_users" and len(result.get("users", [])) == 1
+            for user in result["users"]
+        }
+
+    def clear_draft(self) -> None:
+        for key in ("clarification", "booking_draft", "move_draft"):
+            self.state.pop(key, None)
+
 
 class Provider(Protocol):
     confirm_writes: bool
@@ -42,6 +59,31 @@ class Provider(Protocol):
 
 class InvalidDecision(Exception):
     """A model response was incomplete or malformed."""
+
+
+async def _provider_json(
+    client: httpx.AsyncClient, url: str, key: str, payload: Data | None = None
+) -> Data:
+    """Bound both model and catalog responses before buffering or parsing them."""
+    headers = {"Authorization": f"Bearer {key}", "Accept-Encoding": "identity"}
+    method = "POST" if payload is not None else "GET"
+    async with client.stream(method, url, headers=headers, json=payload) as response:
+        response.raise_for_status()
+        # Decline compressed bodies to bound memory before decompression too.
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise InvalidDecision
+        body = bytearray()
+        async for chunk in response.aiter_bytes(chunk_size=65_536):
+            if len(body) + len(chunk) > MAX_PROVIDER_BYTES:
+                raise InvalidDecision
+            body.extend(chunk)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError) as exc:
+        raise InvalidDecision from exc
+    if not isinstance(data, dict):
+        raise InvalidDecision
+    return data
 
 
 QUESTIONS = {
@@ -54,7 +96,7 @@ QUESTIONS = {
 }
 
 
-def _functions(tools: dict[str, Tool]) -> list[Data]:
+def _functions(tools: dict[str, Tool], guests: tuple[str, ...] = ()) -> list[Data]:
     functions = []
     for tool in tools.values():
         # These fields are assigned locally. The model cannot supply replay keys or preconditions.
@@ -62,6 +104,20 @@ def _functions(tools: dict[str, Tool]) -> list[Data]:
         schema = dict(tool.inputSchema)
         schema["properties"] = {k: v for k, v in schema["properties"].items() if k not in private}
         schema["required"] = [k for k in schema.get("required", []) if k not in private]
+        if tool.name in {"book_appointment", "check_availability"}:
+            # Require an explicit roster from the model. The scheduling contract
+            # still permits direct API/MCP clients to omit an empty guest list.
+            if "member_ids" not in schema["required"]:
+                schema["required"].append("member_ids")
+            schema["properties"]["member_ids"] = {
+                **schema["properties"]["member_ids"],
+                "description": "Guest UUIDs from find_users. Exclude yourself. [] for solo time.",
+            }
+            if guests:
+                schema["properties"]["member_ids"]["items"] = {
+                    "type": "string",
+                    "enum": list(guests),
+                }
         functions.append({"name": tool.name, "description": tool.description, "parameters": schema})
     functions.extend(
         [
@@ -93,12 +149,20 @@ def _messages(turn: Turn) -> list[Data]:
         "Use find_users for names before any call with user IDs. Never invent IDs. "
         "Use only the last verified meeting ID, an ID given in this user message, or a single "
         "unambiguous result of list_appointments. For a new booking, check availability first. "
+        "The organizer is included automatically. Never put your own ID in member_ids. "
+        "Copy all invited guest IDs into both check_availability and book_appointment. "
         "Default to 30 minutes and title Meeting. Use the supplied timezone unless specified. "
         "Preserve date, duration and timezone on moves unless asked otherwise. "
         "Propose at most one change per turn. The application handles confirmations and replies. "
         f"Current time {turn.now.isoformat()}, timezone {turn.now.tzinfo}, user {turn.actor_id}, "
         f"last verified appointment ID {turn.state.get('last_appointment_id')}."
     )
+    if turn.roster_correction:
+        instructions += (
+            " The previous booking dropped a resolved guest. Propose book_appointment again "
+            "with the same time and title and the complete member_ids list "
+            f"{json.dumps(turn.roster_correction)}. If guest intent is unclear use clarify."
+        )
     system = {"role": "system", "content": instructions}
     current = {"role": "user", "content": turn.message}
     # Keep the current objective and newest complete call/result pairs first.
@@ -137,7 +201,8 @@ class LiveProvider:
 
     confirm_writes = True
 
-    def __init__(self) -> None:
+    def __init__(self, client: httpx.AsyncClient | None = None) -> None:
+        self.client = client
         self.base = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
         self.model = os.getenv("LLM_MODEL", "").strip()
         self.key = os.getenv("LLM_API_KEY", "").strip()
@@ -176,20 +241,26 @@ class LiveProvider:
         payload: Data = {
             "model": self.model,
             "messages": _messages(turn),
-            "tools": _functions(tools),
+            "tools": _functions(
+                tools, tuple(sorted(turn.resolved_users().keys() - {str(turn.actor_id)}))
+            ),
             "tool_choice": "required",
             "parallel_tool_calls": False,
             **self.settings(),
         }
-        async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
-            response = await client.post(
-                f"{self.base}/chat/completions",
-                headers={"Authorization": f"Bearer {self.key}"},
-                json=payload,
+        # The runtime owns one pool for all planning steps in a turn. A standalone
+        # call without an injected pool owns and closes its own client.
+        session = (
+            nullcontext(self.client)
+            if self.client
+            else httpx.AsyncClient(timeout=15, trust_env=False)
+        )
+        async with session as client:
+            response = await _provider_json(
+                client, f"{self.base}/chat/completions", self.key, payload
             )
-            response.raise_for_status()
         try:
-            choice = response.json()["choices"][0]
+            choice = response["choices"][0]
             if choice["finish_reason"] == "stop" and turn.observations:
                 # Some compatible models finish with text after a tool result.
                 # Render the verified result locally and discard the model's text.
@@ -216,11 +287,8 @@ async def provider_ready() -> bool:
     try:
         provider.settings()
         async with asyncio.timeout(2), httpx.AsyncClient(trust_env=False) as client:
-            response = await client.get(
-                f"{provider.base}/models", headers={"Authorization": f"Bearer {provider.key}"}
-            )
-            response.raise_for_status()
-            models = response.json()["data"]
+            response = await _provider_json(client, f"{provider.base}/models", provider.key)
+            models = response["data"]
             return isinstance(models, list) and any(
                 isinstance(item, dict) and item.get("id") == provider.model for item in models
             )

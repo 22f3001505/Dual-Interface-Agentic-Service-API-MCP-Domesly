@@ -1,21 +1,17 @@
 """Common HTTP lifecycle, probes, authentication and public error responses."""
 
 import asyncio
-import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import urlsplit
 
-import httpx
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel
 
-from app import auth, db
-from app.agent.providers import provider_ready
+from app import __version__, auth, db
 from app.schemas import Error
 
 if TYPE_CHECKING:
@@ -26,16 +22,11 @@ class Failure(BaseModel):
     error: Error
 
 
-async def mcp_ready() -> bool:
-    try:
-        target = urlsplit(os.getenv("MCP_URL", "http://localhost:8001/mcp"))
-        if target.scheme not in {"http", "https"} or not target.hostname or target.username:
-            return False
-        url = target._replace(path="/health/ready", query="", fragment="").geturl()
-        async with asyncio.timeout(2), httpx.AsyncClient(trust_env=False) as client:
-            return (await client.get(url)).status_code == 200
-    except (TimeoutError, httpx.HTTPError, ValueError):
-        return False
+PROBE_TIMEOUT = 3.0
+
+
+async def scheduler_ready() -> bool:
+    return all(await asyncio.gather(db.ready("reader"), db.ready("writer")))
 
 
 def router() -> APIRouter:
@@ -52,6 +43,7 @@ def router() -> APIRouter:
 def make_app(
     service: Literal["api", "mcp", "agent"],
     *,
+    readiness: Callable[[], Awaitable[bool]] = scheduler_ready,
     transport: "StreamableHTTPSessionManager | None" = None,
 ) -> FastAPI:
     @asynccontextmanager
@@ -64,7 +56,7 @@ def make_app(
 
     app = FastAPI(
         title=f"Domesly {service.upper()}",
-        version="1.2.0",
+        version=__version__,
         lifespan=lifespan,
         openapi_url=None if service == "mcp" else "/openapi.json",
     )
@@ -76,13 +68,12 @@ def make_app(
 
     @app.get("/health/ready", tags=["Health"])
     async def ready() -> JSONResponse:
-        if service == "agent":
-            database, mcp, provider = await asyncio.gather(
-                db.ready("agent"), mcp_ready(), provider_ready()
-            )
-            healthy = database and mcp and provider
-        else:
-            healthy = await db.ready("reader") and await db.ready("writer")
+        try:
+            # Leave time to send a response before the Docker health client gives up.
+            async with asyncio.timeout(PROBE_TIMEOUT):
+                healthy = await readiness()
+        except (TimeoutError, OSError):
+            healthy = False
         if not healthy:
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return JSONResponse({"status": "ready"})

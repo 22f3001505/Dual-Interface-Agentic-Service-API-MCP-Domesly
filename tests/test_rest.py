@@ -284,3 +284,26 @@ async def test_organizer_is_implicit_in_availability_and_booking(api, start, use
     rejected(availability, 422, "validation")
     rejected(booking, 422, "validation")
     assert availability.json() == booking.json()
+
+
+async def test_ambiguous_preconditions_cannot_cancel_or_consume_a_retry_key(
+    api: httpx.AsyncClient, start: datetime
+) -> None:
+    original = success(await api.post("appointments", json=booking(start), headers=key()), 201)
+    path = f"appointments/{original['id']}"
+    retry = str(uuid4())
+    header = [("Idempotency-Key", retry)]
+    for query, body, headers in [
+        ("expected_version=1.0", {}, header),
+        ("expected_version=2&expected_version=1", {}, header),
+        ("expected_vesion=2", {}, header),
+        ("", {"expected_version": 2}, header),
+        ("", {}, [*header, ("Idempotency-Key", str(uuid4()))]),
+    ]:
+        response = await api.post(f"{path}/cancel", params=query, json=body, headers=headers)
+        rejected(response, 422, "validation")
+        assert success(await api.get(path)) == original
+        rejected(await api.get(f"operations/{retry}"), 404, "not_found")
+    assert len(success(await api.get(f"{path}/history"))["events"]) == 1
+    confirmed = await api.post(f"{path}/cancel?expected_version=1", json={}, headers=header)
+    assert success(confirmed)["status"] == "cancelled"

@@ -1,11 +1,12 @@
 """Versioned HTTP adapter for the shared scheduling service."""
 
+import re
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Header, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import field_validator
+from pydantic import Field, field_validator
 
 from app import scheduling, schemas
 from app.web import make_app, router
@@ -17,8 +18,27 @@ OperationID = Annotated[
     UUID,
     Header(alias="Idempotency-Key", description="Reuse this UUID only to retry the same mutation."),
 ]
-Version = Annotated[int | None, Query(ge=1, description="Require this appointment version.")]
 type Response = dict[str, Any] | JSONResponse
+
+
+class ChangeOptions(schemas.Schema):
+    expected_version: int | None = Field(
+        default=None,
+        ge=1,
+        le=2**31 - 1,
+        strict=True,
+        description="Require this appointment version.",
+    )
+
+    @field_validator("expected_version", mode="before")
+    @classmethod
+    def decimal_version(cls, value: object) -> object:
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
+            return int(value)
+        return value
+
+
+Version = Annotated[ChangeOptions, Query()]
 
 
 class CalendarFilters(schemas.ListAppointments):
@@ -32,6 +52,19 @@ class CalendarFilters(schemas.ListAppointments):
 
 
 async def _dispatch(request: Request, tool: str, **arguments: Any) -> Response:
+    if tool in {"cancel_appointment", "remove_meeting_member"}:
+        # These routes have no request model. Preserve empty-object clients, but
+        # never silently ignore a misplaced expected_version or operation ID.
+        if not re.fullmatch(rb"\s*(?:\{\s*\})?\s*", await request.body()):
+            return JSONResponse(
+                {"error": {"code": "validation", "message": "This operation takes no body."}},
+                status_code=422,
+            )
+    if tool in {"book_appointment", "check_availability"} and request.query_params:
+        return JSONResponse(
+            {"error": {"code": "validation", "message": "Unexpected query parameters."}},
+            status_code=422,
+        )
     state = request.state
     result = await scheduling.execute(
         tool,
@@ -76,7 +109,7 @@ async def reschedule_appointment(
     appointment_id: UUID,
     operation_id: OperationID,
     body: schemas.TimeWindow,
-    expected_version: Version = None,
+    options: Version,
 ) -> Response:
     """Move a meeting and all its participants to a new slot."""
     return await _dispatch(
@@ -84,7 +117,7 @@ async def reschedule_appointment(
         "reschedule_appointment",
         appointment_id=appointment_id,
         operation_id=operation_id,
-        expected_version=expected_version,
+        expected_version=options.expected_version,
         **body.model_dump(),
     )
 
@@ -94,7 +127,7 @@ async def cancel_appointment(
     request: Request,
     appointment_id: UUID,
     operation_id: OperationID,
-    expected_version: Version = None,
+    options: Version,
 ) -> Response:
     """Cancel a scheduled appointment and release its reservations."""
     return await _dispatch(
@@ -102,7 +135,7 @@ async def cancel_appointment(
         "cancel_appointment",
         appointment_id=appointment_id,
         operation_id=operation_id,
-        expected_version=expected_version,
+        expected_version=options.expected_version,
     )
 
 
@@ -117,14 +150,14 @@ async def add_meeting_member(
     appointment_id: UUID,
     operation_id: OperationID,
     body: schemas.AddMemberBody,
-    expected_version: Version = None,
+    options: Version,
 ) -> Response:
     return await _dispatch(
         request,
         "add_meeting_member",
         appointment_id=appointment_id,
         operation_id=operation_id,
-        expected_version=expected_version,
+        expected_version=options.expected_version,
         **body.model_dump(),
     )
 
@@ -136,7 +169,7 @@ async def update_meeting_member(
     user_id: UUID,
     operation_id: OperationID,
     body: schemas.UpdateMemberBody,
-    expected_version: Version = None,
+    options: Version,
 ) -> Response:
     """Change the member's attendance role."""
     return await _dispatch(
@@ -145,7 +178,7 @@ async def update_meeting_member(
         appointment_id=appointment_id,
         user_id=user_id,
         operation_id=operation_id,
-        expected_version=expected_version,
+        expected_version=options.expected_version,
         **body.model_dump(),
     )
 
@@ -156,7 +189,7 @@ async def remove_meeting_member(
     appointment_id: UUID,
     user_id: UUID,
     operation_id: OperationID,
-    expected_version: Version = None,
+    options: Version,
 ) -> Response:
     """Remove the member, release their slot and return the updated meeting."""
     return await _dispatch(
@@ -165,7 +198,7 @@ async def remove_meeting_member(
         appointment_id=appointment_id,
         user_id=user_id,
         operation_id=operation_id,
-        expected_version=expected_version,
+        expected_version=options.expected_version,
     )
 
 

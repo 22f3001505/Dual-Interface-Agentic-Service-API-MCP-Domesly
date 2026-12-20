@@ -183,3 +183,49 @@ async def test_transport_boundary(mcp_url: str, headers: dict[str, str]) -> None
         assert invalid_origin.status_code == 403
     async with connect(mcp_url, {**headers, "Origin": mcp_url.removesuffix("/mcp")}) as session:
         assert len((await session.list_tools()).tools) == 13
+
+
+async def test_rest_and_mcp_competing_for_one_guest(
+    api_url: str,
+    mcp_url: str,
+    headers: dict[str, str],
+    other_headers: dict[str, str],
+    user_ids: dict[str, str],
+) -> None:
+    import asyncio
+
+    start = datetime(2250, 1, 1, tzinfo=UTC) + timedelta(days=uuid4().int % 10_000)
+    args = {
+        "start_at": start.isoformat(),
+        "end_at": (start + timedelta(minutes=30)).isoformat(),
+        "title": "One guest, two interfaces",
+        "member_ids": [user_ids["Priya"]],
+        "timezone": "UTC",
+    }
+    rest_key, mcp_key = str(uuid4()), str(uuid4())
+    async with (
+        connect(mcp_url, other_headers) as session,
+        httpx.AsyncClient(base_url=api_url + "/", trust_env=False) as api,
+    ):
+        await session.list_tools()
+        rest, mcp = await asyncio.gather(
+            api.post("appointments", json=args, headers=headers | {"Idempotency-Key": rest_key}),
+            session.call_tool("book_appointment", {**args, "operation_id": mcp_key}),
+        )
+        assert mcp.structuredContent
+        if rest.status_code == 201:
+            assert mcp.isError and mcp.structuredContent["error"]["code"] == "conflict"
+            winner, loser, losing_key = headers, other_headers, mcp_key
+            booked = rest.json()
+        else:
+            assert rest.status_code == 409 and rest.json()["error"]["code"] == "conflict"
+            assert not mcp.isError
+            winner, loser, losing_key = other_headers, headers, rest_key
+            booked = mcp.structuredContent["data"]
+        path = "appointments/" + booked["id"]
+        assert (await api.get(path, headers=winner)).json() == booked
+        assert (await api.get(f"operations/{losing_key}", headers=loser)).status_code == 404
+        cancel = await api.post(
+            path + "/cancel", headers=winner | {"Idempotency-Key": str(uuid4())}
+        )
+        assert cancel.json()["status"] == "cancelled"

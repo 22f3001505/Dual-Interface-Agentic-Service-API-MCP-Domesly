@@ -20,6 +20,9 @@ from app.db import transaction
 from app.query_guard import UnsafeRead
 from app.tables import audit_events
 
+_SCHEDULE = {"start_at", "end_at", "timezone"}
+_AUDIT_TIMEOUT_SECONDS = 0.5
+
 
 class Rejected(Exception):
     def __init__(self, status: int, code: str, message: str):
@@ -130,12 +133,8 @@ async def _change(
         audit.changes = {"old_status": current.status, "new_status": "cancelled"}
     elif isinstance(args, s.Reschedule):
         _future(args)
-        schedule = {"start_at", "end_at", "timezone"}
-        changes = args.model_dump(include=schedule)
-        audit.changes = {
-            "before": current.model_dump(mode="json", include=schedule),
-            "after": args.model_dump(mode="json", include=schedule),
-        }
+        changes = args.model_dump(include=_SCHEDULE)
+        audit.changes = {"before": current.model_dump(mode="json", include=_SCHEDULE)}
     elif isinstance(args, (s.AddMember, s.RemoveMember, s.UpdateMember)):
         audit.changes = _member_change(current, args)
         if isinstance(args, s.AddMember):
@@ -171,14 +170,12 @@ async def _mutate(
             raise Rejected(404, "not_found", "Unknown member.")
         appointment_id = uuid4()
         audit.appointment_id = appointment_id
-        audit.changes = args.model_dump(mode="json", include={"start_at", "end_at", "timezone"})
-        audit.changes.update(status="scheduled", guest_count=len(args.member_ids))
         await repo.book(conn, appointment_id, actor, args)
     else:
         appointment_id = args.appointment_id
         current = await repo.get_appointment(conn, appointment_id, actor, lock=True)
         if current is None:
-            if await repo.get_appointment(conn, appointment_id, actor) is not None:
+            if await repo.visible_version(conn, appointment_id, actor) is not None:
                 raise Rejected(403, "forbidden", "Only the organizer can change this appointment.")
             raise Rejected(404, "not_found", "Appointment not found.")
         await _change(conn, audit, current, args)
@@ -186,6 +183,13 @@ async def _mutate(
     result = await repo.get_appointment(conn, appointment_id, actor)
     if result is None:
         raise Rejected(503, "unavailable", "Unable to verify the appointment.")
+    # Use the verified calendar's local timestamps for history even when the
+    # caller submitted equivalent UTC values.
+    if isinstance(args, s.Book):
+        audit.changes = result.model_dump(mode="json", include=_SCHEDULE)
+        audit.changes.update(status=result.status, guest_count=len(result.members) - 1)
+    elif isinstance(args, s.Reschedule):
+        audit.changes["after"] = result.model_dump(mode="json", include=_SCHEDULE)
     audit.version = result.version
     await repo.complete(conn, actor, args.operation_id, result)
     await audit.record(conn, "committed")
@@ -209,26 +213,31 @@ async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseMod
         if not row:
             raise Rejected(404, "not_found", "No committed operation with this ID.")
         return s.Operation(status="committed", tool=row["tool"], result=row["result"])
+    if isinstance(args, s.History):
+        audit.version = await repo.visible_version(conn, args.appointment_id, actor)
+        if audit.version is None:
+            raise Rejected(404, "not_found", "Appointment not found.")
+        return await repo.history(conn, args.appointment_id)
     if isinstance(args, s.GetAppointment):
         item = await repo.get_appointment(conn, args.appointment_id, actor)
         if not item:
             raise Rejected(404, "not_found", "Appointment not found.")
         audit.version = item.version
-        if isinstance(args, s.History):
-            return await repo.history(conn, item.id)
         if isinstance(args, s.ListMembers):
             return s.Members(members=item.members)
         return item
     raise Rejected(422, "validation", "Unknown query.")
 
 
-async def _record_read(audit: Audit) -> None:
-    # Writes still commit their audit records atomically. A read has no mutation to
-    # roll back, so return verified data even when the audit writer is unavailable.
+async def _record_outcome(audit: Audit, status: str, error_code: str | None = None) -> None:
+    """Bound the separate audit attempt for reads and rolled-back requests."""
     try:
-        async with asyncio.timeout(0.5), transaction("writer", audit.actor_id) as conn:
-            await audit.record(conn, "read")
-    except (SQLAlchemyError, TimeoutError, OSError):
+        async with (
+            asyncio.timeout(_AUDIT_TIMEOUT_SECONDS),
+            transaction("writer", audit.actor_id) as conn,
+        ):
+            await audit.record(conn, status, error_code)
+    except (SQLAlchemyError, OSError):
         print(
             json.dumps(
                 {
@@ -236,6 +245,8 @@ async def _record_read(audit: Audit) -> None:
                     "request_id": str(audit.request_id),
                     "source": audit.source,
                     "tool": audit.tool,
+                    "status": status,
+                    "error_code": error_code,
                 }
             )
         )
@@ -282,22 +293,20 @@ async def execute(
         else:
             async with transaction("reader", actor_id) as conn:
                 result = await _read(conn, audit, args)
-            await _record_read(audit)
+            await _record_outcome(audit, "read")
         return s.Result(ok=True, data=result.model_dump(mode="json"))
     except Rejected as exc:
         failure = exc
     except UnsafeRead:
         failure = Rejected(403, "forbidden", "Read prohibited by database policy.")
-    except (SQLAlchemyError, TimeoutError) as exc:
+    except (SQLAlchemyError, OSError, ValidationError) as exc:
+        # Client schema failures were handled above. A malformed stored result
+        # cannot verify a committed outcome and must never be returned as success.
         failure = _db_error(exc)
 
     # Record rejection only after the failed mutation transaction has rolled back.
-    try:
-        async with transaction("writer", actor_id) as conn:
-            status = "unknown" if failure.status == 503 else "rejected"
-            await audit.record(conn, status, failure.code)
-    except (SQLAlchemyError, TimeoutError):
-        print(json.dumps({"event": "audit_unavailable", "request_id": str(request_id)}))
+    status = "unknown" if failure.status == 503 else "rejected"
+    await _record_outcome(audit, status, failure.code)
     return s.Result(
         ok=False,
         status_code=failure.status,

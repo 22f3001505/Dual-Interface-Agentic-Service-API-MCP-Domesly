@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from pydantic import (
     AfterValidator,
@@ -16,11 +16,16 @@ from pydantic import (
 )
 
 MAX_GUESTS = 20
+# Build once at startup. Reject non-IANA system files and avoid filesystem
+# lookups for misspelled names on the async request path.
+_TIMEZONES = frozenset(available_timezones())
 Role = Literal["required", "optional"]
 Status = Literal["scheduled", "cancelled"]
 
 
 def _zone(value: str) -> str:
+    if value not in _TIMEZONES:
+        raise ValueError("Unknown IANA timezone")
     try:
         ZoneInfo(value)
     except (ZoneInfoNotFoundError, ValueError, OSError):
@@ -60,10 +65,16 @@ class TimeWindow(Schema):
     @model_validator(mode="after")
     def valid_window(self) -> Self:
         zone = ZoneInfo(self.timezone)
-        for instant in (self.start_at, self.end_at):
-            if instant.utcoffset() not in (timedelta(0), instant.astimezone(zone).utcoffset()):
+        start, end = self.start_at.astimezone(UTC), self.end_at.astimezone(UTC)
+        # A same-zone conversion can leave a nonexistent local wall time unchanged.
+        # Round-trip via UTC and check the local representation returned to clients.
+        for instant, utc in ((self.start_at, start), (self.end_at, end)):
+            local = _representable(utc.astimezone(zone))
+            if instant.utcoffset() != local.utcoffset() and (
+                instant.tzinfo == zone or instant.utcoffset() != timedelta(0)
+            ):
                 raise ValueError("Use UTC or an offset valid in the specified timezone")
-        duration = self.end_at.astimezone(UTC) - self.start_at.astimezone(UTC)
+        duration = end - start
         if not timedelta(minutes=5) <= duration <= timedelta(hours=8):
             raise ValueError("Duration must be between 5 minutes and 8 hours")
         return self
@@ -145,7 +156,12 @@ class ListAppointments(Schema):
 
     @model_validator(mode="after")
     def valid_filter(self) -> Self:
-        if self.start_at and self.end_at and self.end_at <= self.start_at:
+        # Python compares wall times when tzinfo objects match, ignoring fold.
+        if (
+            self.start_at
+            and self.end_at
+            and self.end_at.astimezone(UTC) <= self.start_at.astimezone(UTC)
+        ):
             raise ValueError("End must follow start")
         return self
 

@@ -325,19 +325,19 @@ async def test_live_uses_discovered_tools_and_confirmed_proposal(monkeypatch):
     )
     requests = []
 
-    async def completion(self, url, *, headers, **kwargs):
-        requests.append(kwargs["json"])
-        assert headers["Authorization"] == "Bearer test-key"
+    async def completion(self, request, **kwargs):
+        requests.append(json.loads(request.content))
+        assert request.headers["Authorization"] == "Bearer test-key"
         call = next(calls)
         fn = {"name": call.name, "arguments": json.dumps(call.arguments)}
         message = {"tool_calls": [{"type": "function", "function": fn}]}
         return httpx.Response(
             200,
-            request=httpx.Request("POST", url),
+            request=request,
             json={"choices": [{"finish_reason": "tool_calls", "message": message}]},
         )
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", completion)
+    monkeypatch.setattr(httpx.AsyncClient, "send", completion)
     client = Stub(ok({"available": True}), ok(PERSONAL))
     request = turn(BOOK)
     assert "yes or no" in await client.agent(provider).execute(request)
@@ -368,7 +368,7 @@ async def test_live_refuses_unverified_model_prose(monkeypatch):
         request=httpx.Request("POST", "https://example.org"),
         json={"choices": [{"finish_reason": "stop", "message": {"content": "Meeting booked!"}}]},
     )
-    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(return_value=response))
+    monkeypatch.setattr(httpx.AsyncClient, "send", AsyncMock(return_value=response))
     client = Stub()
     assert await client.agent(LiveProvider()).execute(turn(BOOK)) == ERRORS["provider"]
     assert not client.calls
@@ -393,7 +393,7 @@ async def test_model_stop_renders_observation_without_trusting_model_text(monkey
                 "tool_calls": [
                     {
                         "function": {
-                            "name": "list_meeting_members",
+                            "name": "get_appointment",
                             "arguments": json.dumps({"appointment_id": MEETING["id"]}),
                         }
                     }
@@ -408,12 +408,13 @@ async def test_model_stop_renders_observation_without_trusting_model_text(monkey
         )
         for choice in choices
     ]
-    monkeypatch.setattr(httpx.AsyncClient, "post", AsyncMock(side_effect=responses))
-    client = Stub(ok({"members": MEETING["members"]}))
+    monkeypatch.setattr(httpx.AsyncClient, "send", AsyncMock(side_effect=responses))
+    client = Stub(ok(MEETING))
     reply = await client.agent(LiveProvider()).execute(turn("Who is attending?", REFERENCE))
-    assert reply.startswith("Attending") and "Rahul" in reply
+    assert reply.startswith("Meeting (scheduled)") and "Rahul" in reply
     assert "cancelled" not in reply
-    assert [call.name for call in client.calls] == ["list_meeting_members"]
+    assert [call.name for call in client.calls] == ["get_appointment"]
+    assert httpx.AsyncClient.send.await_count == 2
 
 
 @pytest.mark.parametrize(
@@ -577,3 +578,251 @@ async def test_live_accepts_noncanonical_uuid_in_tool_arguments():
     assert "Reply yes or no" in await client.agent(model).execute(request)
     assert request.state["pending_action"]["arguments"]["appointment_id"] == MEETING["id"]
     assert "Meeting cancelled" in await client.agent(model).execute(turn("yes", request.state))
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Book a meeting titled Roadmap with Rahul and Priya and Bob tomorrow at 10 AM",
+        "Book a call titled Review with Rahul & Priya tomorrow at 10 AM",
+        "Book a call titled Review for 45 minutes tomorrow at 10 AM",
+    ],
+)
+async def test_unsupported_clauses_cannot_be_swallowed_by_the_title(prompt):
+    client = Stub()
+    request = turn(prompt, REFERENCE)
+    assert await client.agent().execute(request) == QUESTIONS["intent"]
+    assert not client.calls and "booking_draft" not in request.state
+
+
+async def test_titled_booking_keeps_both_guests_on_a_followup():
+    priya = {"id": str(uuid4()), "name": "Priya", "timezone": ZONE}
+    client = Stub(ok({"users": [RAHUL]}), ok({"users": [priya]}), ok({"available": False}))
+    first = turn("Book a meeting titled Roadmap with Rahul, Priya tomorrow.")
+    assert await client.agent().execute(first) == QUESTIONS["date_time"]
+    assert "unavailable" in await client.agent().execute(turn("10 AM", first.state))
+    check = client.calls[-1]
+    assert check.name == "check_availability"
+    assert check.arguments["member_ids"] == [RAHUL["id"], priya["id"]]
+
+
+@pytest.mark.parametrize(
+    "prompt, reply, topic",
+    [
+        ("Move it to eleven.", "AM", "clock_period"),
+        ("Move it to tomorrow.", "11 AM", "date_time"),
+        ("Reschedule the meeting", "Tomorrow at 11 AM", "date_time"),
+    ],
+)
+async def test_move_clarification_rechecks_original_target(prompt, reply, topic):
+    moved = {
+        **MEETING,
+        "start_at": "2030-05-07T11:00:00+05:30",
+        "end_at": "2030-05-07T11:30:00+05:30",
+        "version": 5,
+    }
+    client = Stub(ok(MEETING), ok(MEETING), ok(moved))
+    request = turn(prompt, REFERENCE)
+    assert await client.agent().execute(request) == QUESTIONS[topic]
+    assert "last_appointment_id" not in request.state
+    followup = turn(reply, request.state)
+    assert "Meeting rescheduled" in await client.agent().execute(followup)
+    assert [a.name for a in client.calls] == [
+        "get_appointment",
+        "get_appointment",
+        "reschedule_appointment",
+    ]
+    assert client.calls[-1].arguments["expected_version"] == MEETING["version"]
+    assert followup.state == REFERENCE
+
+
+@pytest.mark.parametrize("scenario", ["expired", "changed", "unrelated", "unavailable"])
+async def test_move_cannot_resume_against_stale_or_unrelated_meeting(scenario):
+    second = error("not_found") if scenario == "unavailable" else ok({**MEETING, "version": 5})
+    client = Stub(ok(MEETING), second)
+    request = turn("Move it to tomorrow at 11.", REFERENCE)
+    assert await client.agent().execute(request) == QUESTIONS["clock_period"]
+    followup = turn("Cancel it" if scenario == "unrelated" else "AM", request.state)
+    if scenario == "expired":
+        followup.now += timedelta(minutes=6)
+    await client.agent().execute(followup)
+    assert "move_draft" not in followup.state
+    assert "last_appointment_id" not in followup.state
+    assert "pending_action" not in followup.state
+    assert all(call.name == "get_appointment" for call in client.calls)
+    assert len(client.calls) == (2 if scenario in {"changed", "unavailable"} else 1)
+
+
+@pytest.mark.parametrize("scenario", ["skipped", "wrong_time", "wrong_guests", "busy"])
+async def test_live_planner_must_check_the_actual_booking_before_proposal(scenario):
+    window = {k: MEETING[k] for k in ("start_at", "end_at", "timezone")}
+    steps = [Action("find_users", {"query": "Rahul"})]
+    results = [ok({"users": [RAHUL]})]
+    wanted = {**window, "member_ids": [RAHUL["id"]]}
+    if scenario != "skipped":
+        checked = dict(wanted)
+        if scenario == "wrong_time":
+            checked["end_at"] = "2030-05-07T10:45:00+05:30"
+        if scenario == "wrong_guests":
+            checked.pop("member_ids")
+        steps.append(Action("check_availability", checked))
+        results.append(ok({"available": scenario != "busy"}))
+    if scenario != "busy":
+        results.append(ok({"available": False}))
+    client = Stub(*results)
+    planner = Script(*steps, Action("book_appointment", {**wanted, "title": "Meeting"}))
+    request = turn("Book a call with Rahul tomorrow at 10 AM", REFERENCE)
+    assert "unavailable" in await client.agent(planner).execute(request)
+    assert client.calls[-1] == Action("check_availability", wanted)
+    assert "pending_action" not in request.state and "last_appointment_id" not in request.state
+    assert len(client.calls) == len(results)
+
+
+async def test_unverified_booking_role_is_never_reported_as_success():
+    guest = {**MEETING["members"][1], "role": "optional"}
+    snapshot = {**MEETING, "members": [MEETING["members"][0], guest]}
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}), ok(snapshot), error("not_found"))
+    with pytest.raises(runtime.UnknownOutcome):
+        await client.agent().execute(turn("Book a meeting with Rahul tomorrow at 10 AM"))
+
+
+async def test_preview_distinguishes_dst_fold_and_subminute_booking():
+    window = {
+        "start_at": "2030-11-03T01:30:10-04:00",
+        "end_at": "2030-11-03T01:30:10.500000-05:00",
+        "timezone": "America/New_York",
+    }
+    planner = Script(Action("book_appointment", {**window, "title": "Meeting"}))
+    client = Stub(ok({"available": True}))
+    request = turn("Book my meeting on the clock change")
+    proposal = await client.agent(planner).execute(request)
+    assert "01:30:10 AM UTC-0400" in proposal and "01:30:10.500000 AM UTC-0500" in proposal
+    assert "pending_action" in request.state
+
+
+async def test_dst_gap_booking_can_resume_with_a_different_hour():
+    first = turn("Book a meeting on 2030-03-10 at 2:30 AM.")
+    first.now = NOW.astimezone(ZoneInfo("America/New_York"))
+    client = Stub(ok({"available": False}))
+    assert await client.agent().execute(first) == QUESTIONS["time_zone"]
+    reply = turn("3:30 AM", first.state)
+    reply.now = first.now
+    assert "unavailable" in await client.agent().execute(reply)
+    assert client.calls[-1].arguments["start_at"] == "2030-03-10T03:30:00-04:00"
+
+
+@pytest.mark.parametrize("outcome", ["corrected", "missing", "other_tool"])
+async def test_live_guest_cannot_disappear_between_availability_and_preview(outcome):
+    from app.agent.providers import _functions, _messages
+
+    window = {k: MEETING[k] for k in ("start_at", "end_at", "timezone")}
+    guests = [RAHUL["id"]]
+    available = Action("check_availability", {**window, "member_ids": guests})
+    incomplete = Action("book_appointment", {**window, "title": "Meeting"})
+    correction = {
+        "corrected": Action("book_appointment", {**incomplete.arguments, "member_ids": guests}),
+        "missing": incomplete,
+        "other_tool": Action("answer"),
+    }[outcome]
+    planner = Script(Action("find_users", {"query": "Rahul"}), available, incomplete, correction)
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}))
+    request = turn("Book a meeting with Rahul tomorrow at 10 AM")
+    reply = await client.agent(planner).execute(request)
+    assert planner.choose.await_count == 4 and len(client.calls) == 2
+    assert RAHUL["id"] in _messages(request)[0]["content"]
+    assert sum(e["status"] == "retry" for e in client.events) == 1
+    if outcome == "corrected":
+        assert "Rahul" in reply and "yes or no" in reply
+        assert request.state["pending_action"]["arguments"]["member_ids"] == guests
+    else:
+        assert reply == QUESTIONS["member"] and "pending_action" not in request.state
+    for f in _functions(CATALOG):
+        if f["function"]["name"] in {"book_appointment", "check_availability"}:
+            assert "member_ids" in f["function"]["parameters"]["required"]
+            assert "member_ids" not in CATALOG[f["function"]["name"]].inputSchema["required"]
+
+
+async def test_no_directory_match_cannot_turn_into_live_solo_booking():
+    window = {k: MEETING[k] for k in ("start_at", "end_at", "timezone", "title")}
+    planner = Script(Action("find_users", {"query": "Nobody"}), Action("book_appointment", window))
+    client = Stub(ok({"users": []}))
+    request = turn("Book with Nobody.")
+    assert await client.agent(planner).execute(request) == QUESTIONS["member"]
+    assert "pending_action" not in request.state and len(client.calls) == 1
+
+
+async def test_live_both_of_us_keeps_the_guest_and_normalizes_the_implicit_organizer():
+    from app.agent.providers import _functions
+
+    window = {k: MEETING[k] for k in ("start_at", "end_at", "timezone")}
+    people = [str(ACTOR), RAHUL["id"]]
+    planner = Script(
+        Action("find_users", {"query": "Rahul"}),
+        Action("check_availability", {**window, "member_ids": people}),
+        Action("book_appointment", {**window, "member_ids": people, "title": "Meeting"}),
+    )
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}))
+    request = turn("Book with Rahul. Make sure both of us are free.")
+    assert "with Rahul" in await client.agent(planner).execute(request)
+    assert client.calls[-1].arguments["member_ids"] == [RAHUL["id"]]
+    assert request.state["pending_action"]["arguments"]["member_ids"] == [RAHUL["id"]]
+    assert people == [str(ACTOR), RAHUL["id"]]
+    for item in _functions(CATALOG, (RAHUL["id"],)):
+        function = item["function"]
+        if function["name"] in {"check_availability", "book_appointment"}:
+            field = function["parameters"]["properties"]["member_ids"]
+            assert field["items"]["enum"] == [RAHUL["id"]]
+
+
+async def test_verified_roster_ends_planning_before_a_name_search_can_replace_it():
+    provider = Script(
+        Action("list_meeting_members", {"appointment_id": MEETING["id"]}),
+        Action("find_users", {"query": "Rahul"}),
+        Action("answer"),
+    )
+    client = Stub(ok({"members": MEETING["members"]}))
+    request = turn("Who is attending that meeting?", REFERENCE)
+    reply = await client.agent(provider).execute(request)
+    assert "Alice (organizer)" in reply and "Rahul (required)" in reply
+    assert provider.choose.await_count == 1 and len(client.calls) == 1
+    assert request.state == REFERENCE
+
+
+@pytest.mark.parametrize(
+    "operation,role,phrase",
+    [
+        ("add_meeting_member", "required", "Add Rahul as required"),
+        ("update_meeting_member", "optional", "Update Rahul as optional"),
+        ("remove_meeting_member", None, "Remove Rahul"),
+    ],
+)
+async def test_live_membership_previews_bind_target_guest_role_and_version(operation, role, phrase):
+    original = PERSONAL if operation == "add_meeting_member" else MEETING
+    arguments = {"appointment_id": MEETING["id"], "user_id": RAHUL["id"]}
+    if role:
+        arguments["role"] = role
+    planner = Script(Action("find_users", {"query": "Rahul"}), Action(operation, arguments))
+    client = Stub(ok({"users": [RAHUL]}), ok(original))
+    request = turn("Change Rahul's attendance", REFERENCE)
+    proposal = await client.agent(planner).execute(request)
+    assert phrase in proposal and MEETING["id"] in proposal
+    pending = request.state["pending_action"]
+    assert pending["name"] == operation
+    assert pending["arguments"] == {**arguments, "expected_version": MEETING["version"]}
+    assert len(client.calls) == 2
+
+
+async def test_live_move_preview_shows_original_time_and_both_dates_of_an_overnight_move():
+    changes = {
+        "appointment_id": MEETING["id"],
+        "start_at": "2030-05-08T23:45:00+05:30",
+        "end_at": "2030-05-09T00:15:00+05:30",
+        "timezone": ZONE,
+    }
+    planner = Script(Action("reschedule_appointment", changes))
+    client = Stub(ok(MEETING))
+    request = turn("Move this meeting to tomorrow night", REFERENCE)
+    proposal = await client.agent(planner).execute(request)
+    assert "2030-05-07 10:00 AM" in proposal and MEETING["id"] in proposal
+    assert "2030-05-08 11:45 PM–2030-05-09 12:15 AM" in proposal
+    assert len(client.calls) == 1

@@ -3,7 +3,8 @@
 import asyncio
 import os
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import datetime
 from time import monotonic
 from typing import Protocol
@@ -69,7 +70,7 @@ def _matches_change(action: Action, data: Data, actor: UUID | None) -> bool:
     """Check the committed snapshot against the requested transition."""
     args = action.arguments
     status = "cancelled" if action.name == "cancel_appointment" else "scheduled"
-    members = {m["id"]: m["role"] for m in data["members"]}
+    members: dict[str, str] = {m["id"]: m["role"] for m in data["members"]}
     if data["organizer_id"] != str(actor) or members.get(str(actor)) != "organizer":
         return False
     if data["status"] != status:
@@ -83,14 +84,14 @@ def _matches_change(action: Action, data: Data, actor: UUID | None) -> bool:
             if datetime.fromisoformat(data[key]) != datetime.fromisoformat(args[key]):
                 return False
     if action.name == "book_appointment":
-        return data["title"] == args["title"].strip() and set(members) == {
-            str(actor),
-            *args.get("member_ids", []),
-        }
+        expected = dict.fromkeys(args.get("member_ids", []), "required")
+        expected[str(actor)] = "organizer"
+        return data["title"] == args["title"].strip() and members == expected
     if action.name == "remove_meeting_member":
         return args["user_id"] not in members
     if "user_id" in args:
-        return members.get(args["user_id"]) == args.get("role", "required")
+        role: str = args.get("role", "required")
+        return members.get(args["user_id"]) == role
     return True
 
 
@@ -113,15 +114,6 @@ def _verified(action: Action, raw: Data, actor: UUID | None) -> Data:
         return data
     except (ValidationError, ZoneInfoNotFoundError, ValueError) as exc:
         raise ToolUnavailable from exc
-
-
-def _resolved_users(turn: Turn) -> dict[str, str]:
-    return {
-        user["id"]: user["name"]
-        for _, result in turn.observations
-        if len(result.get("users", [])) == 1
-        for user in result["users"]
-    }
 
 
 def _known_target(turn: Turn, target: object) -> bool:
@@ -221,9 +213,11 @@ class Agent:
         )
         return data
 
-    async def _read(self, action: Action) -> Data:
-        action = _validate(action, self.tools)
+    async def _read_validated(self, action: Action) -> Data:
         return await self._attempt(action.name, lambda: self._invoke(action), TOOL_TIMEOUT + 1)
+
+    async def _read(self, action: Action) -> Data:
+        return await self._read_validated(_validate(action, self.tools))
 
     async def _commit(self, turn: Turn, action: Action) -> str:
         # Never let a model choose the idempotency key. A tool timeout is not a rollback.
@@ -256,15 +250,32 @@ class Agent:
         # A failed search or incomplete new request must not silently retarget the
         # next short command to a previous meeting.
         turn.state.pop("last_appointment_id", None)
-        if topic not in {"date_time", "clock_period"}:
+        if topic not in {"date_time", "clock_period", "time_zone"}:
             turn.state.pop("booking_draft", None)
+            turn.state.pop("move_draft", None)
         turn.state["clarification"] = topic
         await self._log("clarify", "pending", "Requesting missing information", start, topic=topic)
         return QUESTIONS[topic]
 
+    async def _check_booking(self, turn: Turn, args: Data, ids: list[str]) -> str | None:
+        """A planner may skip availability or check a different time or guest list."""
+        window = {k: args[k] for k in ("start_at", "end_at", "timezone")}
+        check = Action("check_availability", {**window, "member_ids": ids})
+        for prior, observation in reversed(turn.observations):
+            if (
+                prior.name == check.name
+                and all(prior.arguments[k] == value for k, value in window.items())
+                and set(prior.arguments.get("member_ids", [])) == set(ids)
+            ):
+                slot = observation
+                break
+        else:
+            slot = await self._read(check)
+        return None if slot["available"] else render(check, slot)
+
     async def _propose(self, turn: Turn, action: Action) -> str:
         args = dict(action.arguments)
-        names = _resolved_users(turn)
+        names = turn.resolved_users()
         meeting: Data = {}
         if target := args.get("appointment_id"):
             read = Action("get_appointment", {"appointment_id": target})
@@ -280,6 +291,9 @@ class Agent:
         ids = [args["user_id"]] if "user_id" in args else args.get("member_ids", [])
         if any(user not in names for user in ids):
             return await self._clarify(turn, "member", monotonic())
+        if action.name == "book_appointment":
+            if conflict := await self._check_booking(turn, args, ids):
+                return conflict
         proposal = Action(action.name, args)
         if self.provider.confirm_writes or action.name == "cancel_appointment":
             turn.state["pending_action"] = {
@@ -302,6 +316,7 @@ class Agent:
         if pending and reply in {"no", "no thanks", "stop", "never mind", "nevermind"}:
             return "Okay, I won't make that change."
         if yes and (not pending or pending["expires"] < turn.now.timestamp()):
+            turn.clear_draft()
             return "There is no active confirmation. Please request the change again."
 
         start = monotonic()
@@ -325,9 +340,10 @@ class Agent:
                 if not isinstance(topic, str) or topic not in QUESTIONS:
                     raise Rejected("invalid")
                 return await self._clarify(turn, topic, start)
+            if turn.roster_correction and action.name != "book_appointment":
+                return await self._clarify(turn, "member", start)
             if action.name == "answer" and turn.observations:
-                turn.state.pop("clarification", None)
-                turn.state.pop("booking_draft", None)
+                turn.clear_draft()
                 if turn.observations[-1][0].name == "find_users":
                     turn.state.pop("last_appointment_id", None)
                 return render(*turn.observations[-1])
@@ -347,19 +363,44 @@ class Agent:
                 return await self._clarify(turn, "appointment", start)
             if action.name in {"book_appointment", "check_availability"}:
                 turn.state.pop("last_appointment_id", None)
+                # "Both of us" may cause the model to include the organizer.
+                # They already participate in every availability check and booking.
+                if self.provider.confirm_writes and str(turn.actor_id) in arguments.get(
+                    "member_ids", []
+                ):
+                    arguments["member_ids"].remove(str(turn.actor_id))
             await self._log(action.name, "selected", "Selected a discovered scheduling tool", start)
+            if action.name == "book_appointment" and self.provider.confirm_writes:
+                # A model can lose an invitee between lookup, availability and
+                # booking. Give it one planning step within the existing budget.
+                resolved = turn.resolved_users().keys() - {str(turn.actor_id)}
+                if resolved - set(arguments.get("member_ids", [])):
+                    if turn.roster_correction:
+                        return await self._clarify(turn, "member", start)
+                    turn.roster_correction = tuple(sorted(resolved))
+                    await self._log(
+                        action.name, "retry", "Proposal omitted a resolved guest", start
+                    )
+                    continue
+                if not resolved and any(a.name == "find_users" for a, _ in turn.observations):
+                    return await self._clarify(turn, "member", start)
             if action.name in MUTATIONS:
-                turn.state.pop("clarification", None)
-                turn.state.pop("booking_draft", None)
+                turn.clear_draft()
                 proposal = Action(
                     action.name, {k: v for k, v in arguments.items() if k != "operation_id"}
                 )
                 return await self._propose(turn, proposal)
             if action.name == "check_availability":
-                if set(action.arguments.get("member_ids", [])) - _resolved_users(turn).keys():
+                if set(action.arguments.get("member_ids", [])) - turn.resolved_users().keys():
                     return await self._clarify(turn, "member", start)
-            data = await self._read(action)
+            data = await self._read_validated(action)
             turn.observations.append((action, data))
+            if action.name == "list_meeting_members":
+                # The roster includes names and roles for everyone. A follow-up
+                # directory lookup can only lose information from this answer.
+                turn.clear_draft()
+                turn.state["last_appointment_id"] = arguments["appointment_id"]
+                return render(action, data)
             if action.name == "get_appointment":
                 turn.state["last_appointment_id"] = data["id"]
             elif action.name == "list_appointments":
@@ -380,12 +421,24 @@ class Agent:
             raise
         except (Rejected, InvalidDecision) as exc:
             turn.state.pop("last_appointment_id", None)
-            turn.state.pop("booking_draft", None)
+            turn.clear_draft()
             code = exc.code if isinstance(exc, Rejected) else "provider"
             await self._log(
                 "agent", "failed", "Stopped without a verified change", start, error=code
             )
             return ERRORS[code]
+
+
+@asynccontextmanager
+async def _provider() -> AsyncIterator[Provider]:
+    match os.getenv("LLM_PROVIDER", "demo"):
+        case "demo":
+            yield DemoProvider()
+        case "live":
+            async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+                yield LiveProvider(client)
+        case _:
+            raise ValueError("LLM_PROVIDER must be demo or live")
 
 
 async def run(
@@ -402,14 +455,9 @@ async def run(
     turn_id: UUID,
     record: Record,
 ) -> tuple[str, Data]:
-    provider: Provider
-    match os.getenv("LLM_PROVIDER", "demo"):
-        case "demo":
-            provider = DemoProvider()
-        case "live":
-            provider = LiveProvider()
-        case _:
-            raise ValueError("LLM_PROVIDER must be demo or live")
     turn = Turn(message, history, state.copy(), datetime.now(ZoneInfo(timezone)), actor_id, turn_id)
-    async with RemoteTools(token, correlation_id, conversation_id) as client:
+    async with (
+        _provider() as provider,
+        RemoteTools(token, correlation_id, conversation_id) as client,
+    ):
         return await Agent(provider, client, record).execute(turn), turn.state

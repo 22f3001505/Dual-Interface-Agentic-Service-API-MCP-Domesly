@@ -124,7 +124,9 @@ def _plan(sql: str) -> str | int:
         if "TypeCast" in limit:
             limit = limit["TypeCast"]["arg"]
         if "ParamRef" in limit:
-            return bindings[limit["ParamRef"]["number"] - 1]
+            position = limit["ParamRef"]["number"]
+            _require(type(position) is int and 1 <= position <= len(bindings))
+            return bindings[int(position) - 1]
         return int(limit["A_Const"]["ival"]["ival"])
     except UnsafeRead:
         raise

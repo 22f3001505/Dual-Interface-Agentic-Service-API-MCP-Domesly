@@ -4,6 +4,7 @@ import logging
 import os
 from typing import Any
 
+from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -11,7 +12,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.routing import Route
 
-from app import scheduling, schemas
+from app import __version__, scheduling, schemas
 from app.web import make_app
 
 # SDK warnings may interpolate untrusted tool names and Origin values.
@@ -19,7 +20,7 @@ logging.getLogger("mcp.server").setLevel(logging.ERROR)
 logger = logging.getLogger(__name__)
 server = Server[dict[str, Any], Request](
     "Domesly",
-    version="1.2.0",
+    version=__version__,
     instructions=(
         "Use timezone-aware ISO timestamps and an IANA timezone. For mutations, send a fresh "
         "operation_id UUID. Reuse that ID only for an identical retry. The authenticated caller "
@@ -55,48 +56,61 @@ def _output_schema(name: str) -> dict[str, Any]:
     return envelope
 
 
-@server.list_tools()
+# These descriptions depend only on the release, never on a caller or session.
+# Generate them once before the event loop starts serving discovery requests.
+_OUTPUT_SCHEMAS = {name: _output_schema(name) for name in schemas.INPUTS}
+_VALIDATORS = {name: Draft202012Validator(schema) for name, schema in _OUTPUT_SCHEMAS.items()}
+_TOOLS = tuple(
+    types.Tool(
+        name=name,
+        description=_DESCRIPTIONS[name],
+        inputSchema=model.model_json_schema(),
+        outputSchema=_OUTPUT_SCHEMAS[name],
+        annotations=types.ToolAnnotations(
+            readOnlyHint=name not in schemas.MUTATIONS,
+            destructiveHint=name
+            in {
+                "cancel_appointment",
+                "remove_meeting_member",
+                "reschedule_appointment",
+                "update_meeting_member",
+            },
+            idempotentHint=True,
+            openWorldHint=False,
+        ),
+    )
+    for name, model in schemas.INPUTS.items()
+)
+
+
 async def list_tools() -> list[types.Tool]:
-    return [
-        types.Tool(
-            name=name,
-            description=_DESCRIPTIONS[name],
-            inputSchema=model.model_json_schema(),
-            outputSchema=_output_schema(name),
-            annotations=types.ToolAnnotations(
-                readOnlyHint=name not in schemas.MUTATIONS,
-                destructiveHint=name
-                in {
-                    "cancel_appointment",
-                    "remove_meeting_member",
-                    "reschedule_appointment",
-                    "update_meeting_member",
-                },
-                idempotentHint=True,
-                openWorldHint=False,
-            ),
-        )
-        for name, model in schemas.INPUTS.items()
-    ]
+    # Isolate mutable nested schemas from callers and the SDK's own cache.
+    return [tool.model_copy(deep=True) for tool in _TOOLS]
 
 
-def _failure(error: schemas.Error) -> types.CallToolResult:
-    result = schemas.Result(ok=False, error=error)
+def _response(name: str, result: schemas.Result) -> types.CallToolResult:
+    # Validate the wire representation with the same contract advertised by
+    # discovery. Do not let SDK diagnostics echo invalid result values.
+    data = result.model_dump(mode="json")
+    validator = _VALIDATORS.get(name)
+    if (not validator and result.ok) or (validator and not validator.is_valid(data)):
+        raise ValueError("Unexpected tool response")
     return types.CallToolResult(
-        isError=True,
-        structuredContent=result.model_dump(mode="json"),
+        isError=not result.ok,
+        structuredContent=data,
         content=[types.TextContent(type="text", text=result.model_dump_json())],
     )
 
 
-# Use the service's Pydantic input validation. The SDK's default validation errors
-# echo rejected values and skip the service's audit event.
-@server.call_tool(validate_input=False)
-async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any] | types.CallToolResult:
+def _failure(code: str, message: str) -> types.CallToolResult:
+    return _response("", schemas.Result(ok=False, error=schemas.Error(code=code, message=message)))
+
+
+async def call_tool(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
     try:
         request = server.request_context.request
         if request is None:
-            return _failure(schemas.Error(code="unauthorized", message="Authentication required."))
+            return _failure("unauthorized", "Authentication required.")
         state = request.state
         result = await scheduling.execute(
             name,
@@ -107,15 +121,17 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any] | ty
             conversation_id=state.conversation_id,
             source="mcp",
         )
-        if result.ok:
-            # A dict lets the SDK check outputSchema and supply text for older clients.
-            return result.model_dump(mode="json")
-        assert result.error is not None
-        return _failure(result.error)
+        return _response(name, result)
     except Exception as exc:
         # The SDK would otherwise return the exception text (possibly SQL) to the client.
         logger.error("Scheduling tool failed (%s)", type(exc).__name__)
-        return _failure(schemas.Error(code="unavailable", message="Unable to verify the outcome."))
+        return _failure("unavailable", "Unable to verify the outcome.")
+
+
+# The SDK's untyped registration decorators need not erase our handler types.
+# The service validates inputs so rejected arguments are sanitized and audited.
+server.list_tools()(list_tools)  # type: ignore[no-untyped-call]
+server.call_tool(validate_input=False)(call_tool)
 
 
 _published_port = int(os.getenv("MCP_PORT", "8001"))

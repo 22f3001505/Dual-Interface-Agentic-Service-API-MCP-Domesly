@@ -28,6 +28,7 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
         timezone="UTC",
     )
     calls = []
+    model_clients = []
     mcp_requests = []
     send = httpx.AsyncClient.send
 
@@ -37,6 +38,7 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
                 mcp_requests.append(json.loads(request.content)["method"])
             return await send(self, request, **kwargs)
         assert request.url.path == "/v1/chat/completions"
+        model_clients.append(self)
         assert request.headers["authorization"] == "Bearer fake-model-token"
         assert headers["Authorization"].split()[1] not in request.content.decode()
         body = json.loads(request.content)
@@ -98,6 +100,7 @@ async def test_model_tool_calls_reach_real_mcp_and_require_confirmation(
     preview, state = await ask(f"Set aside half an hour with Rahul at {start.isoformat()}", {})
     assert "yes or no" in preview and "Rahul" in preview
     assert calls == ["find_users", "check_availability", "book_appointment"]
+    assert len(set(model_clients)) == 1 and model_clients[0].is_closed
     assert not any(s["status"] == "committed" for s in steps)
     assert mcp_requests.count("initialize") == 1
     assert mcp_requests.count("tools/call") == 2

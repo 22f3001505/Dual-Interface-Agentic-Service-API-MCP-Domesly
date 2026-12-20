@@ -68,3 +68,94 @@ async def test_rest_validation_is_bounded_and_private(monkeypatch: pytest.Monkey
         )
         assert invalid.status_code == 422 and "private-data" not in invalid.text
         assert "Idempotency-Key" in invalid.json()["error"]["message"]
+
+
+def test_http_adapter_does_not_load_the_agent_or_mcp_sdk() -> None:
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, app.api; assert 'app.agent' not in sys.modules and 'mcp' not in sys.modules",
+        ],
+        check=True,
+    )
+
+
+def test_release_version_matches_both_specs_and_lockfile() -> None:
+    import tomllib
+    from pathlib import Path
+
+    from app.agent import main
+
+    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+    locked = tomllib.loads(Path("uv.lock").read_text())["package"]
+    version = next(pkg["version"] for pkg in locked if pkg["name"] == project["name"])
+    assert project["version"] == version == mcp_server.server.version
+    assert main.app.openapi()["info"]["version"] == version == api.app.openapi()["info"]["version"]
+
+
+async def test_discovery_is_isolated_and_output_validation_hides_bad_values() -> None:
+    tools = await mcp_server.list_tools()
+    first = tools[0]
+    first.inputSchema.clear()
+    assert first.outputSchema
+    first.outputSchema.clear()
+    fresh = (await mcp_server.list_tools())[0]
+    assert fresh.inputSchema and fresh.outputSchema
+    invalid = schemas.Result(ok=True, data={"title": "do not disclose"})
+    with pytest.raises(ValueError, match="^Unexpected tool response$"):
+        mcp_server._response(fresh.name, invalid)
+
+
+@pytest.mark.parametrize("missing_request", [False, True])
+async def test_mcp_transport_never_relays_invalid_results(
+    monkeypatch: pytest.MonkeyPatch, missing_request: bool
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    state = SimpleNamespace(
+        actor_id=uuid4(), request_id=uuid4(), correlation_id=uuid4(), conversation_id=None
+    )
+    request = None if missing_request else SimpleNamespace(state=state)
+    fake_server = SimpleNamespace(request_context=SimpleNamespace(request=request))
+    monkeypatch.setattr(mcp_server, "server", fake_server)
+    bad_result = schemas.Result(ok=True, data={"available": "private value"})
+    execute = AsyncMock(return_value=bad_result)
+    monkeypatch.setattr(mcp_server.scheduling, "execute", execute)
+    response = await mcp_server.call_tool("check_availability", {})
+    assert response.isError and response.structuredContent
+    expected = "unauthorized" if missing_request else "unavailable"
+    assert response.structuredContent["error"]["code"] == expected
+    assert "private value" not in response.model_dump_json()
+    assert execute.await_count == (0 if missing_request else 1)
+
+
+async def test_booking_rejects_misplaced_fields_and_malformed_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(auth, "authenticate", lambda _: (uuid4(), "test"))
+    execute = AsyncMock()
+    monkeypatch.setattr(api.scheduling, "execute", execute)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api.app),
+        base_url="http://testserver/api/v1/",
+        headers={"Idempotency-Key": str(uuid4()), "Content-Type": "application/json"},
+    ) as client:
+        body = {
+            "title": "Schedule review",
+            "start_at": "2040-01-02T12:00:00Z",
+            "end_at": "2040-01-02T12:30:00Z",
+            "timezone": "UTC",
+        }
+        bad_query = await client.post("appointments?member_ids=private", json=body)
+        bad_json = await client.post("appointments", content=b'{"title": "private"')
+        for result in (bad_query, bad_json):
+            assert result.status_code == 422
+            assert "private" not in result.text
+        execute.assert_not_awaited()
