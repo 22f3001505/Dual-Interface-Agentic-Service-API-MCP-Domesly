@@ -146,16 +146,23 @@ async def list_appointments(
     return s.Appointments(appointments=await _hydrate(conn, page), next_cursor=cursor)
 
 
-async def history(conn: AsyncConnection, appointment_id: UUID) -> s.Events:
+async def history(conn: AsyncConnection, request: s.History) -> s.Events:
+    """Seek on the committed-version index so newer edits cannot shift later pages."""
     cols = audit_events.c
     stmt = (
         select(cols.tool, cols.actor_id, cols.created_at, cols.version, cols.changes)
-        .where(cols.appointment_id == appointment_id, cols.status == "committed")
+        .where(cols.appointment_id == request.appointment_id, cols.status == "committed")
         .order_by(cols.version.desc())
-        .limit(100)
+        .limit(request.limit + 1)
     )
-    rows = (await conn.execute(stmt)).mappings()
-    return s.Events(events=[s.Event.model_validate(row) for row in rows])
+    if request.before_version is not None:
+        stmt = stmt.where(cols.version < request.before_version)
+    rows = (await conn.execute(stmt)).mappings().all()
+    events = [s.Event.model_validate(row) for row in rows[: request.limit]]
+    return s.Events(
+        events=events,
+        next_before_version=events[-1].version if len(rows) > request.limit else None,
+    )
 
 
 async def claim(

@@ -247,7 +247,7 @@ async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseMod
         audit.version = await repo.visible_version(conn, args.appointment_id, actor)
         if audit.version is None:
             raise Rejected(404, "not_found", "Appointment not found.")
-        return await repo.history(conn, args.appointment_id)
+        return await repo.history(conn, args)
     if isinstance(args, s.GetAppointment):
         item = await repo.get_appointment(conn, args.appointment_id, actor)
         if not item:

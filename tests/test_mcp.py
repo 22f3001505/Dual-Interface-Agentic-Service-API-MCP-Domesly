@@ -146,11 +146,34 @@ async def test_tool_lifecycle_and_rest_replay(
             expected_version=updated["version"],
         )
         assert moved["id"] == booked["id"] and moved["version"] == updated["version"] + 1
+        first = await call(session, "appointment_history", limit=2, **appointment)
+        assert [row["version"] for row in first["events"]] == [5, 4]
+        assert first["next_before_version"] == 4
         cancelled = await call(session, "cancel_appointment", **appointment)
         assert cancelled["status"] == "cancelled"
         events = (await call(session, "appointment_history", **appointment))["events"]
         assert {event["tool"] for event in events} == WRITES
         assert len(events) == len(WRITES)
+        # Cancellation adds a newer event between pages. Switching transports
+        # must neither repeat the old boundary nor skip older changes.
+        url = f"{api_url}/appointments/{booked['id']}/history"
+        params = {"limit": 2, "before_version": first["next_before_version"]}
+        async with httpx.AsyncClient(headers=headers, trust_env=False) as api:
+            second = (await api.get(url, params=params)).raise_for_status().json()
+            assert second["next_before_version"] == 2
+            inaccessible = await api.get(url, headers=other_headers, params=params)
+            assert inaccessible.status_code == 404
+        last = await call(
+            session,
+            "appointment_history",
+            limit=1,
+            before_version=second["next_before_version"],
+            **appointment,
+        )
+        assert last["next_before_version"] is None
+        assert first["events"] + second["events"] + last["events"] == events[1:]
+        empty = await call(session, "appointment_history", before_version=1, **appointment)
+        assert empty == {"events": [], "next_before_version": None}
 
 
 @pytest.mark.parametrize(
@@ -161,6 +184,8 @@ async def test_tool_lifecycle_and_rest_replay(
         ("list_appointments", {"limit": 101}),
         ("list_appointments", {"limit": True}),
         ("list_appointments", {"cursor": "untrusted-text"}),
+        ("appointment_history", {"appointment_id": str(uuid4()), "limit": 101}),
+        ("appointment_history", {"appointment_id": str(uuid4()), "before_version": "4"}),
         ("cancel_appointment", {"appointment_id": str(uuid4())}),
         ("execute_sql", {"sql": "untrusted-text"}),
     ],

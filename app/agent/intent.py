@@ -99,11 +99,15 @@ def _window(match: re.Match[str], now: datetime, previous: Data | None = None) -
                 day = start.astimezone(zone).date()
         hour_text = fields["hour"].lower()
         hour = HOUR_WORDS[hour_text] if hour_text in HOUR_WORDS else int(hour_text)
+        if fields["minute"] and int(fields["minute"]) >= 60:
+            return clarify("date_time")
         if period := fields["ampm"]:
             if not 1 <= hour <= 12:
                 return clarify("date_time")
             hour = hour % 12 + (12 if period.lower() == "pm" else 0)
-        elif not fields["minute"]:
+        elif not fields["minute"] or not re.fullmatch(r"\d{2}", hour_text):
+            # Only an explicit HH:MM clock selects 24-hour time. A bare
+            # "3:30" needs the same clarification as "3" before a write.
             if 1 <= hour <= 12:
                 return clarify("clock_period")
             return clarify("date_time")
@@ -134,6 +138,10 @@ def command_text(message: str) -> str:
     return text
 
 
+def _clock_text(hour: str, minute: str | None) -> str:
+    return f"{hour}:{minute}" if minute else hour
+
+
 def _resume_schedule(turn: Turn, text: str) -> str:
     """Merge only a date or clock answer into an incomplete booking or availability check."""
     previous = turn.state.get("booking_draft") or turn.state.get("availability_draft")
@@ -162,7 +170,7 @@ def _resume_schedule(turn: Turn, text: str) -> str:
         and turn.state["clarification"] == "clock_period"
         and text.lower() in {"am", "pm"}
     ):
-        text = draft["hour"] + " " + text
+        text = _clock_text(draft["hour"], draft["minute"]) + " " + text
     day_only = re.fullmatch(DAY, text, flags=re.I)
     if not (re.fullmatch(WHEN + DURATION, text, flags=re.I) or day_only):
         return text
@@ -179,7 +187,7 @@ def _resume_schedule(turn: Turn, text: str) -> str:
     if day and re.fullmatch(CLOCK + DURATION, text, flags=re.I):
         text = day + " " + text
     elif draft["hour"] and day_only:
-        clock = draft["hour"] + (f":{draft['minute']}" if draft["minute"] else "")
+        clock = _clock_text(draft["hour"], draft["minute"])
         text += f" at {clock}" + (draft["ampm"] or "")
     if draft["duration"] and " for " not in text.lower():
         text += f" for {draft['duration']} {draft['unit']}"
@@ -234,7 +242,7 @@ def schedule_request(turn: Turn) -> SlotRequest | None:
     expires = deadline if text != current else turn.now.timestamp() + 300
     match = BOOK.fullmatch(text) or AVAILABLE.fullmatch(text)
     if not match:
-        # Normalize the common clock-before-day phrasing only for availability.
+        # Normalize clock-before-day phrasing, then require the full grammar.
         alternate = re.fullmatch(
             rf"(?P<question>.+?) (?P<clock>{CLOCK}) (?:on )?(?P<day>{DAY})(?P<length>{DURATION})",
             text,
@@ -243,7 +251,7 @@ def schedule_request(turn: Turn) -> SlotRequest | None:
         if not alternate:
             return None
         text = "{question} {day} {clock}{length}".format_map(alternate.groupdict())
-        match = AVAILABLE.fullmatch(text)
+        match = BOOK.fullmatch(text) or AVAILABLE.fullmatch(text)
         if not match:
             return None
     if match.re is BOOK:
@@ -449,9 +457,10 @@ def move_request(turn: Turn) -> re.Match[str] | None:
     if not draft:
         return move
     waiting_for_period = turn.state.get("clarification") == "clock_period"
+    saved_clock = _clock_text(draft["hour"], draft.get("minute")) if draft["hour"] else None
     if not move:
-        if waiting_for_period and draft["hour"] and text in {"am", "pm"}:
-            text = draft["hour"] + " " + text
+        if waiting_for_period and saved_clock and text in {"am", "pm"}:
+            text = saved_clock + " " + text
         move = MOVE.fullmatch("move it to " + text)
         if not move:
             return None
@@ -463,7 +472,7 @@ def move_request(turn: Turn) -> re.Match[str] | None:
         day = draft["day"]
     clock = move.string[move.start("hour") :] if move["hour"] else None
     if not clock and waiting_for_period:
-        clock = draft["hour"]
+        clock = saved_clock
     return MOVE.fullmatch(" ".join(part for part in ("move it", day, clock) if part))
 
 
@@ -486,6 +495,7 @@ def remember_move(turn: Turn, move: re.Match[str], result: Data) -> None:
         "day": day.isoformat(),
         "explicit_day": explicit_day,
         "hour": move["hour"],
+        "minute": move["minute"] if move["minute"] and int(move["minute"]) < 60 else None,
         "expires": expires,
     }
 

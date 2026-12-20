@@ -40,6 +40,7 @@ class MoveDraft(Stored):
     day: date
     explicit_day: bool | None = None  # Absent in drafts saved before 1.4.1.
     hour: str | None
+    minute: str | None = Field(default=None, pattern=r"^[0-5][0-9]$")
     expires: float
 
 

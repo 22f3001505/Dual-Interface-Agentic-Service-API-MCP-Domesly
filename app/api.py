@@ -21,6 +21,12 @@ OperationID = Annotated[
 type Response = dict[str, Any] | JSONResponse
 
 
+def _decimal(value: object) -> object:
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
+        return int(value)
+    return value
+
+
 class ChangeOptions(schemas.Schema):
     expected_version: int | None = Field(
         default=None,
@@ -30,12 +36,11 @@ class ChangeOptions(schemas.Schema):
         description="Require this appointment version.",
     )
 
-    @field_validator("expected_version", mode="before")
-    @classmethod
-    def decimal_version(cls, value: object) -> object:
-        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
-            return int(value)
-        return value
+    decimal_version = field_validator("expected_version", mode="before")(_decimal)
+
+
+class HistoryFilters(schemas.HistoryPage):
+    decimal_fields = field_validator("before_version", "limit", mode="before")(_decimal)
 
 
 Version = Annotated[ChangeOptions, Query()]
@@ -218,8 +223,13 @@ async def get_operation_status(request: Request, operation_id: UUID, _query: NoQ
 
 
 @api.get("/appointments/{appointment_id}/history", response_model=schemas.Events)
-async def appointment_history(request: Request, appointment_id: UUID, _query: NoQuery) -> Response:
-    return await _dispatch(request, "appointment_history", appointment_id=appointment_id)
+async def appointment_history(
+    request: Request, appointment_id: UUID, filters: Annotated[HistoryFilters, Query()]
+) -> Response:
+    """List changes newest first. Use next_before_version as before_version for older changes."""
+    return await _dispatch(
+        request, "appointment_history", appointment_id=appointment_id, **filters.model_dump()
+    )
 
 
 app.include_router(api)

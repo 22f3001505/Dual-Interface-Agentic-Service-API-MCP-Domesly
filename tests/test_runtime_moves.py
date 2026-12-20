@@ -27,6 +27,7 @@ async def test_offline_move_preserves_duration():
         ("Move it to tomorrow at 11", "AM", "2030-05-06T22:30:00-07:00"),
         ("Move it to 11 AM", None, "2030-05-10T11:00:00-07:00"),
         ("Move it to 11", "AM", "2030-05-10T11:00:00-07:00"),
+        ("Move it to 3:30", "PM", "2030-05-10T15:30:00-07:00"),
     ],
 )
 async def test_move_between_conversation_and_meeting_zones(prompt, reply, expected):
@@ -197,3 +198,11 @@ async def test_live_move_preview_shows_original_time_and_both_dates_of_an_overni
     assert "2030-05-07 10:00 AM" in proposal and MEETING["id"] in proposal
     assert "2030-05-08 11:45 PM–2030-05-09 12:15 AM" in proposal
     assert len(client.calls) == 1
+
+
+async def test_invalid_minute_prompts_for_complete_time_without_losing_the_conversation():
+    request = turn("Move it to 3:75", REFERENCE)
+    client = Stub(ok(MEETING))
+    assert await client.agent().execute(request) == QUESTIONS["date_time"]
+    assert [call.name for call in client.calls] == ["get_appointment"]
+    assert ConversationState.model_validate(request.state).move_draft.minute is None

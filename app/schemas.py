@@ -146,7 +146,18 @@ class ListMembers(GetAppointment):
     pass
 
 
-class History(GetAppointment):
+class HistoryPage(Schema):
+    limit: int = Field(default=100, strict=True, ge=1, le=100)
+    before_version: int | None = Field(
+        default=None,
+        strict=True,
+        ge=1,
+        le=2**31 - 1,
+        description="Return only versions older than this exclusive boundary.",
+    )
+
+
+class History(GetAppointment, HistoryPage):
     pass
 
 
@@ -269,6 +280,7 @@ class Event(Schema):
 
 class Events(Schema):
     events: list[Event] = Field(max_length=100)
+    next_before_version: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
 
 
 class Error(Schema):

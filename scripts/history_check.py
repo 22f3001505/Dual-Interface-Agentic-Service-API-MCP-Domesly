@@ -1,4 +1,4 @@
-"""Measure a frequently read appointment with one committed change, in a disposable stack."""
+"""Measure indexed history, then verify a full page boundary in a disposable stack."""
 
 import os
 import subprocess
@@ -61,6 +61,37 @@ def measure(client: httpx.Client, appointment: UUID) -> list[float]:
     return timings
 
 
+def verify_paging(client: httpx.Client, appointment: UUID) -> None:
+    """Write real versions after timing so the single-change benchmark stays comparable."""
+    require_disposable()
+    path = f"appointments/{appointment}"
+    base = datetime.now(UTC) + timedelta(days=31)
+    for version in range(2, 103):
+        start = base + timedelta(hours=version)
+        changed = client.patch(
+            f"{path}/reschedule",
+            params={"expected_version": version - 1},
+            headers={"Idempotency-Key": str(uuid4())},
+            json={
+                "start_at": start.isoformat(),
+                "end_at": (start + timedelta(minutes=30)).isoformat(),
+                "timezone": "UTC",
+            },
+        )
+        assert changed.raise_for_status().json()["version"] == version
+    first = client.get(f"{path}/history").raise_for_status().json()
+    assert len(first["events"]) == 100 and first["next_before_version"] == 3
+    older = (
+        client.get(f"{path}/history", params={"before_version": first["next_before_version"]})
+        .raise_for_status()
+        .json()
+    )
+    assert older["next_before_version"] is None
+    versions = [event["version"] for page in (first, older) for event in page["events"]]
+    assert versions == list(range(102, 0, -1))
+    print("History returned all 102 committed versions exactly once across two pages.")
+
+
 def main() -> None:
     require_disposable()
     token = subprocess.check_output(
@@ -75,6 +106,7 @@ def main() -> None:
     ) as client:
         appointment = create_fixture(client)
         print("History with 100k prior reads:", latency(measure(client, appointment)))
+        verify_paging(client, appointment)
 
 
 if __name__ == "__main__":

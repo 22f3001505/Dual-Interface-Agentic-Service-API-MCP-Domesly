@@ -259,7 +259,7 @@ async def test_history_authorizes_without_hydrating_member_details(
     monkeypatch.setattr(repository, "history", history)
     args = s.History(appointment_id=uuid4())
     await scheduling._read(connection, request, args)
-    history.assert_awaited_once_with(connection, args.appointment_id)
+    history.assert_awaited_once_with(connection, args)
     assert request.version == 3
     query = connection.scalar.await_args.args[0]
     assert list(query.selected_columns.keys()) == ["version"]

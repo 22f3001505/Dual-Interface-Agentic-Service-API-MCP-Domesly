@@ -27,6 +27,8 @@ from app.agent.turn import QUESTIONS, Action
     "prompt,title",
     [
         ("Schedule a 30-minute call with Rahul tomorrow at 10 AM.", "Meeting"),
+        ("Book a meeting with Rahul at 10 AM tomorrow.", "Meeting"),
+        ("Book a meeting with Rahul at 10:00 tomorrow.", "Meeting"),
         ("Book a meeting titled Roadmap with Rahul tomorrow at 10 AM.", "Roadmap"),
         ("Book a meeting titled Product Review with Rahul tomorrow at 10 AM.", "Product Review"),
         (
@@ -260,3 +262,26 @@ async def test_live_preview_preserves_literal_requested_title():
     reply = await client.agent(planner).execute(request)
     assert "Budget" in reply and "Other" not in reply
     assert request.state["pending_action"]["arguments"]["title"] == "Budget"
+
+
+@pytest.mark.parametrize(
+    "message", ["Book a meeting tomorrow at 3:30", "Book a meeting at 3:30 tomorrow"]
+)
+async def test_one_digit_clock_preserves_minutes_after_clarification(message):
+    first = turn(message)
+    client = Stub()
+    assert await client.agent().execute(first) == QUESTIONS["clock_period"]
+    assert not client.calls
+    saved = ConversationState.model_validate(first.state).as_data()
+    followup = turn("PM", saved)
+    client = Stub(ok({"available": False}))
+    await client.agent().execute(followup)
+    assert [a.name for a in client.calls] == ["check_availability"]
+    assert client.calls[0].arguments["start_at"] == "2030-05-07T15:30:00+05:30"
+
+
+@pytest.mark.parametrize("clock, hour", [("03:30", "03"), ("15:30", "15")])
+async def test_two_digit_hour_retains_explicit_24_hour_clock(clock, hour):
+    client = Stub(ok({"available": False}))
+    await client.agent().execute(turn(f"Book a meeting tomorrow at {clock}"))
+    assert client.calls[0].arguments["start_at"] == f"2030-05-07T{hour}:30:00+05:30"

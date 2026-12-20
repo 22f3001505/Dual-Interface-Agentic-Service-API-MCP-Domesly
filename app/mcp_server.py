@@ -42,7 +42,7 @@ _DESCRIPTIONS = {
     "add_meeting_member": "Add one registered user to a scheduled appointment and reserve their time.",
     "update_meeting_member": "Change one guest's role to required or optional.",
     "remove_meeting_member": "Remove one guest from the meeting and release their reservation.",
-    "appointment_history": "Retrieve up to 100 recent changes for a visible appointment.",
+    "appointment_history": "List changes newest first. Pass next_before_version as before_version for older changes.",
     "get_operation_status": "Look up your committed mutation by operation_id after a lost response.",
 }
 
