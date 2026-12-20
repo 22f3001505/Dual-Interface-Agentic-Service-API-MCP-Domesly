@@ -6,16 +6,18 @@ from uuid import UUID, uuid5
 from app.agent.client import RemoteTools, ToolUnavailable
 from app.agent.contracts import Rejected, verified
 from app.agent.memory import Recovery, unknown_reply
-from app.agent.providers import Action
 from app.agent.replies import ERRORS, render
+from app.agent.turn import Action
 
 
 async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> None:
     lease, change = recovery.lease, recovery.change
     start = monotonic()
     error = "LeaseExpired"
-    if change is None and not lease.write_possible:
-        await lease.interrupted_before_write(error=error, duration_ms=0, recovered=True)
+    if result := recovery.local_reply():
+        await lease.finish(
+            *result, error=None if lease.write_possible else error, duration_ms=0, recovered=True
+        )
         return
     if change:
         key = {"operation_id": str(uuid5(lease.id, "mutation"))}

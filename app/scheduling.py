@@ -261,8 +261,8 @@ async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseMod
 
 async def _record_outcome(
     audit: Audit, status: audit_queue.Status, error_code: str | None = None
-) -> None:
-    """Use one event ID across the direct write and any deferred retry."""
+) -> bool:
+    """Return whether the writer or local queue acknowledged this event ID."""
     fields = audit.fields()
     if status != "read":
         fields["version"] = None
@@ -274,11 +274,12 @@ async def _record_outcome(
         ):
             await conn.execute(insert(audit_events).values(**event.model_dump(), changes={}))
     except (SQLAlchemyError, OSError, asyncio.CancelledError) as exc:
+        queue_status = await audit_queue.defer(event)
         print(
             json.dumps(
                 {
                     "event": "audit_unavailable",
-                    "queue": await audit_queue.defer(event),
+                    "queue": queue_status,
                     "request_id": str(audit.request_id),
                     "source": audit.source,
                     "tool": audit.tool,
@@ -289,6 +290,8 @@ async def _record_outcome(
         )
         if isinstance(exc, asyncio.CancelledError):
             raise
+        return queue_status == "queued"
+    return True
 
 
 def _db_error(exc: Exception) -> Rejected:
@@ -336,7 +339,13 @@ async def execute(
         else:
             async with transaction("reader", actor_id) as conn:
                 result = await _read(conn, audit, args)
-            await _record_outcome(audit, "read")
+            if not await _record_outcome(audit, "read"):
+                # Withhold private results unless at least one audit store confirmed receipt.
+                return s.Result(
+                    ok=False,
+                    status_code=503,
+                    error=s.Error(code="unavailable", message="Read unavailable. Try again later."),
+                )
         return s.Result(ok=True, data=result.model_dump(mode="json"))
     except Rejected as exc:
         # A late rejection rolls back the tentative version and its history.

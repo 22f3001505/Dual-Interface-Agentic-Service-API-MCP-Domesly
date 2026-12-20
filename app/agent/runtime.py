@@ -40,25 +40,25 @@ from app.agent.intent import (
     schedule_request,
 )
 from app.agent.policy import planner_tools, resolve_guests, validate_choice
-from app.agent.providers import (
-    MODEL_TIMEOUT,
+from app.agent.providers import MODEL_TIMEOUT, LiveProvider
+from app.agent.replies import ERRORS, preview, render
+from app.agent.turn import (
     QUESTIONS,
     Action,
     Data,
     InvalidDecision,
-    LiveProvider,
     Provider,
     Turn,
     is_approval,
     is_decline,
 )
-from app.agent.replies import ERRORS, preview, render
 from app.schemas import INPUTS, MUTATIONS
 
 MAX_STEPS = 8
 MAX_CALLS = 10
 TOOL_TIMEOUT = 10
 Record = Callable[[Data], Awaitable[None]]
+RecordCommit = Callable[[Data, Data], Awaitable[None]]
 Stage = Callable[[Action], Awaitable[None]]
 
 
@@ -74,27 +74,44 @@ class UnknownOutcome(Exception):
 
 class Agent:
     def __init__(
-        self, provider: Provider, client: Tools, record: Record, *, stage: Stage | None = None
+        self,
+        provider: Provider,
+        client: Tools,
+        record: Record,
+        *,
+        stage: Stage | None = None,
+        record_commit: RecordCommit | None = None,
     ):
         self.provider = provider
         self.client = client
         self.record = record
         self.stage = stage
+        self.record_commit = record_commit
         self.tools: dict[str, Tool] = {}
         self.calls = 0
 
     async def _log(
-        self, tool: str, status: str, summary: str, start: float, **details: object
+        self,
+        tool: str,
+        status: str,
+        summary: str,
+        start: float,
+        *,
+        snapshot: Data | None = None,
+        **details: object,
     ) -> None:
-        await self.record(
-            {
-                "tool": tool,
-                "status": status,
-                "summary": summary,
-                "duration_ms": int(1000 * (monotonic() - start)),
-                **details,
-            }
-        )
+        event = {
+            "tool": tool,
+            "status": status,
+            "summary": summary,
+            "duration_ms": int(1000 * (monotonic() - start)),
+            **details,
+        }
+        # Only the sanitized event can appear in the public run history.
+        if snapshot is not None and self.record_commit:
+            await self.record_commit(event, snapshot)
+        else:
+            await self.record(event)
 
     async def _attempt[T](self, name: str, task: Callable[[], Awaitable[T]], timeout: int) -> T:
         # Only for idempotent requests. Mutations use explicit reconciliation below.
@@ -159,6 +176,7 @@ class Agent:
             "committed" if write else "ok",
             "Verified MCP result",
             start,
+            snapshot=data if write else None,
             arguments=arguments,
             result=result,
         )
@@ -193,6 +211,7 @@ class Agent:
                 "committed",
                 "Verified committed operation after retryable failure",
                 monotonic(),
+                snapshot=data,
                 arguments=key,
                 result={"id": data["id"], "version": data["version"]},
             )
@@ -270,6 +289,9 @@ class Agent:
             # Legacy selections and history-only references have no visible version.
             needs_review = seen is None
             args["expected_version"] = meeting["version"]
+            # A preview identifies its target, but only its confirmation authorizes
+            # this version. An unrelated meeting's version must never follow it.
+            select_focus(turn.state, target)
         ids = [args["user_id"]] if "user_id" in args else args.get("member_ids", [])
         if any(user not in names for user in ids):
             return await self._clarify(turn, "member", monotonic())
@@ -395,6 +417,9 @@ class Agent:
 
     async def _loop(self, turn: Turn) -> str:
         pending = turn.state.pop("pending_action", None)
+        if pending and (target := pending["arguments"].get("appointment_id")):
+            # Older saved previews could still point at a different selected meeting.
+            select_focus(turn.state, target)
         page = take_calendar_page(turn)
         if isinstance(page, str):
             return page
@@ -548,10 +573,12 @@ async def run(
     turn_id: UUID,
     record: Record,
     stage: Stage | None = None,
+    record_commit: RecordCommit | None = None,
 ) -> tuple[str, Data]:
     turn = Turn(message, history, state.copy(), datetime.now(ZoneInfo(timezone)), actor_id, turn_id)
     async with (
         _provider() as provider,
         RemoteTools(token, correlation_id, conversation_id) as client,
     ):
-        return await Agent(provider, client, record, stage=stage).execute(turn), turn.state
+        agent = Agent(provider, client, record, stage=stage, record_commit=record_commit)
+        return await agent.execute(turn), turn.state

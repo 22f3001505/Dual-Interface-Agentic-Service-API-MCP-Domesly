@@ -86,9 +86,12 @@ async def test_approval_cannot_drift_between_tabs_or_retried_previews(client, ap
     assert (await client.get(beta)).json()["version"] == 2
 
 
+@pytest.mark.parametrize("receipt", [True, False])
 async def test_terminal_record_and_reply_are_atomic_and_committed_write_is_recovered(
-    client, api_url
+    client, api_url, receipt, organizer_headers
 ):
+    # Keep fault injection and replay traffic separate from the calendar scenarios.
+    client.headers.update(organizer_headers)
     cid = UUID(await conversation(client))
     key = uuid4()
     tid = uuid5(cid, str(key))
@@ -113,7 +116,23 @@ async def test_terminal_record_and_reply_are_atomic_and_committed_write_is_recov
     busy = await send(client, cid, text, key)
     assert busy.status_code == 409 and busy.json()["error"]["code"] == "busy"
     assert busy.headers["Retry-After"] == "5"
+    assert admin_sql(
+        f"SELECT verified_result->>'operation_id' FROM conversations WHERE id='{cid}'"
+    ).strip() == str(operation)
+    if not receipt:
+        # A crash before the result was recorded still requires an authenticated lookup.
+        admin_sql(f"UPDATE conversations SET verified_result=NULL WHERE id='{cid}'")
     admin_sql(f"UPDATE conversations SET lease_until=now()-interval '1 second' WHERE id='{cid}'")
+    if receipt:
+        # Observe only. The agent must finish without a new message or a bearer token.
+        async with asyncio.timeout(12):
+            while (
+                admin_sql(f"SELECT active_turn IS NULL FROM conversations WHERE id='{cid}'").strip()
+                != "t"
+            ):
+                await asyncio.sleep(0.5)
+        messages = (await client.get(path + "/messages")).raise_for_status().json()
+        assert messages[-1]["status"] == "completed" and result["id"] in messages[-1]["content"]
     replay = (await send(client, cid, text, key)).json()
     assert replay["status"] == "completed" and result["id"] in replay["reply"]
     assert (await send(client, cid, text, key)).json() == replay
@@ -122,7 +141,12 @@ async def test_terminal_record_and_reply_are_atomic_and_committed_write_is_recov
     assert events[-1]["event"]["status"] == "completed"
     assert sum(row["event"]["status"] == "completed" for row in events) == 1
     assert "Reconcile" not in str(events)
-    assert admin_sql(f"SELECT in_flight IS NULL FROM conversations WHERE id='{cid}'").strip() == "t"
+    assert (
+        admin_sql(
+            f"SELECT in_flight IS NULL AND verified_result IS NULL FROM conversations WHERE id='{cid}'"
+        ).strip()
+        == "t"
+    )
     assert (
         admin_sql(
             f"SELECT count(*) FROM audit_events WHERE operation_id='{operation}' "

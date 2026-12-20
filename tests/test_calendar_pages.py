@@ -11,9 +11,9 @@ from pydantic import ValidationError
 from app.agent.calendar_pages import cap_calendar_page
 from app.agent.client import ToolUnavailable
 from app.agent.contracts import verified
-from app.agent.providers import QUESTIONS, Action, Turn
 from app.agent.runtime import Agent
 from app.agent.state import ConversationState
+from app.agent.turn import QUESTIONS, Action, Turn
 from app.schemas import INPUTS, calendar_cursor
 
 NOW = datetime(2030, 5, 6, 9, tzinfo=UTC)

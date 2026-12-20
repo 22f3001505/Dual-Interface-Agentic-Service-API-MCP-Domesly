@@ -142,7 +142,7 @@ async def test_partial_model_availability_query_checks_actual_busy_guest(
     from unittest.mock import AsyncMock
 
     from app.agent.client import RemoteTools
-    from app.agent.providers import Action, Turn
+    from app.agent.turn import Action, Turn
 
     # Sam is busy. The model resolves Sam, then accidentally asks for Alice alone.
     day = datetime(2281, 1, 1, 11, tzinfo=UTC) + timedelta(days=uuid4().int % 1800)

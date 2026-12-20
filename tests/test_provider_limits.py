@@ -3,7 +3,8 @@
 import httpx
 import pytest
 
-from app.agent.providers import MAX_PROVIDER_BYTES, InvalidDecision, _provider_json
+from app.agent.providers import MAX_PROVIDER_BYTES, _provider_json
+from app.agent.turn import InvalidDecision
 
 
 @pytest.mark.parametrize("compressed", [False, True])

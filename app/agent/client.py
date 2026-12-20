@@ -12,7 +12,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Tool
 
-from app.agent.providers import Action, Data
+from app.agent.turn import Action, Data
 
 
 class ToolUnavailable(Exception):

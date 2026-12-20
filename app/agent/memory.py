@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4, uuid5
 
+from pydantic import ValidationError
 from sqlalchemy import (
     Column,
     DateTime,
@@ -24,6 +25,7 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    or_,
     select,
     update,
 )
@@ -31,8 +33,11 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.agent.providers import Action, is_approval, is_decline
+from app.agent.client import ToolUnavailable
+from app.agent.contracts import verified
+from app.agent.replies import render
 from app.agent.state import Change, ConversationState
+from app.agent.turn import Action, is_approval, is_decline
 from app.db import transaction
 from app.identity import USERS
 
@@ -49,6 +54,13 @@ conversations = Table(
     Column("lease_until", instant),
     Column("active_turn", Uuid),
     Column("in_flight", JSONB(none_as_null=True)),
+    Column("verified_result", JSONB(none_as_null=True)),
+)
+Index(
+    "active_leases_by_actor",
+    conversations.c.actor_id,
+    conversations.c.lease_until,
+    postgresql_where=conversations.c.active_turn.is_not(None),
 )
 turns = Table(
     "turns",
@@ -80,6 +92,7 @@ TTL = timedelta(days=max(1, min(365, int(os.getenv("CONVERSATION_TTL_DAYS", "30"
 CONTEXT = max(2, min(40, int(os.getenv("CONTEXT_MESSAGES", "20"))))
 LEASE = timedelta(seconds=15)
 RENEW_INTERVAL = LEASE.total_seconds() / 3
+RECOVERY_BATCH = 8
 Data = dict[str, Any]
 
 
@@ -113,9 +126,14 @@ async def sweep_expired() -> None:
 
 
 async def maintain_memory() -> None:
+    loop = asyncio.get_running_loop()
+    next_purge = loop.time()
     while True:
-        await sweep_expired()
-        await asyncio.sleep(3600)
+        await sweep_abandoned()
+        if loop.time() >= next_purge:
+            await sweep_expired()
+            next_purge = loop.time() + 3600
+        await asyncio.sleep(RENEW_INTERVAL)
 
 
 async def create(actor: UUID, timezone: str) -> Data:
@@ -305,18 +323,28 @@ class Lease:
             insert(tool_runs).values(turn_id=self.id, step=self.step + 1, event=event)
         )
 
-    async def record(self, event: Data) -> None:
+    async def record(self, event: Data, snapshot: Data | None = None) -> None:
         async with self._gate, transaction("agent", self.actor) as conn:
             await self._lock(conn)
+            if snapshot is not None:
+                # The private receipt and the redacted commit event must survive together.
+                key = event["arguments"]["operation_id"]
+                if event["status"] != "committed" or key != str(uuid5(self.id, "mutation")):
+                    raise ValueError("Unexpected operation receipt")
+                receipt = dict(operation_id=key, tool=event["tool"], result=snapshot)
+                await conn.execute(
+                    update(conversations)
+                    .where(conversations.c.id == self.conversation_id)
+                    .values(verified_result=receipt)
+                )
             await self._append(conn, event)
         self.step += 1
 
     async def interrupted_before_write(
         self, *, error: str, duration_ms: int, recovered: bool = False
     ) -> Data:
-        reason = "timed out" if error == "planning_timeout" else "was interrupted"
         return await self.finish(
-            f"The request {reason} before any change was submitted. Please try again.",
+            _interruption_reply(error),
             {},
             error=error,
             duration_ms=duration_ms,
@@ -325,6 +353,44 @@ class Lease:
 
     async def finish(
         self,
+        reply: str,
+        state: Data,
+        status: Literal["completed", "unknown"] = "completed",
+        *,
+        duration_ms: int,
+        error: str | None = None,
+        recovered: bool = False,
+    ) -> Data:
+        async with self._gate, transaction("agent", self.actor) as conn:
+            locked_at = await self._lock(conn)
+            if not recovered and (error is not None or status == "unknown"):
+                # A timeout can interrupt MCP cleanup or the return from a
+                # successful database commit. Check durable evidence under
+                # the fence before discarding it or choosing the final step.
+                row = await conn.execute(
+                    select(conversations).where(conversations.c.id == self.conversation_id)
+                )
+                recovery = await _recovery(conn, dict(row.mappings().one()), self.deadline)
+                self.step = recovery.lease.step
+                if recovery.lease.write_possible and (result := recovery.local_reply()):
+                    reply, state = result
+                    status = "completed"
+                    recovered = True
+            return await self._finish_locked(
+                conn,
+                locked_at,
+                reply,
+                state,
+                status,
+                duration_ms=duration_ms,
+                error=error,
+                recovered=recovered,
+            )
+
+    async def _finish_locked(
+        self,
+        conn: AsyncConnection,
+        locked_at: datetime,
         reply: str,
         state: Data,
         status: Literal["completed", "unknown"] = "completed",
@@ -360,32 +426,35 @@ class Lease:
             if self.write_possible:
                 terminal["operation_id"] = str(uuid5(self.id, "mutation"))
 
-        async with self._gate, transaction("agent", self.actor) as conn:
-            locked_at = await self._lock(conn)
-            # Start a new preview's five minutes when saving the reply. Time
-            # spent waiting for a model must not consume the approval window.
-            if saved.pending_action:
-                saved.pending_action.expires = locked_at.timestamp() + 300
-            changed = await conn.scalar(
-                update(turns)
-                .where(turns.c.id == self.id, turns.c.status == "running")
-                .values(reply=reply, status=status, proposal_id=proposal_id)
-                .returning(turns.c.id)
+        # Start a new preview's five minutes when saving the reply. Time
+        # spent waiting for a model must not consume the approval window.
+        if saved.pending_action:
+            saved.pending_action.expires = locked_at.timestamp() + 300
+        changed = await conn.scalar(
+            update(turns)
+            .where(
+                turns.c.id == self.id,
+                turns.c.conversation_id == self.conversation_id,
+                turns.c.status == "running",
             )
-            if not changed:
-                raise ConversationError("lease_lost")
-            await self._append(conn, terminal)
-            await conn.execute(
-                update(conversations)
-                .where(conversations.c.id == self.conversation_id)
-                .values(
-                    state=saved.as_data(),
-                    in_flight=None,
-                    lease_until=None,
-                    active_turn=None,
-                    expires_at=locked_at + TTL,
-                )
+            .values(reply=reply, status=status, proposal_id=proposal_id)
+            .returning(turns.c.id)
+        )
+        if not changed:
+            raise ConversationError("lease_lost")
+        await self._append(conn, terminal)
+        await conn.execute(
+            update(conversations)
+            .where(conversations.c.id == self.conversation_id)
+            .values(
+                state=saved.as_data(),
+                in_flight=None,
+                verified_result=None,
+                lease_until=None,
+                active_turn=None,
+                expires_at=locked_at + TTL,
             )
+        )
         return dict(turn_id=self.id, reply=reply, status=status, proposal_id=proposal_id)
 
 
@@ -393,20 +462,46 @@ class Lease:
 class Recovery:
     lease: Lease
     change: Change | None
+    receipt: Data | None = None
+
+    def local_reply(self) -> tuple[str, Data] | None:
+        """Use only evidence the previous worker durably saved for this turn."""
+        if self.change is None:
+            if not self.lease.write_possible:
+                return _interruption_reply("LeaseExpired"), {}
+            return None
+        receipt = self.receipt
+        key = str(uuid5(self.lease.id, "mutation"))
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("operation_id") != key
+            or receipt.get("tool") != self.change.name
+        ):
+            return None
+        action = Action(self.change.name, {**self.change.arguments, "operation_id": key})
+        try:
+            data = verified(action, {"ok": True, "data": receipt.get("result")}, self.lease.actor)
+        except ToolUnavailable:
+            # Wait for the next authenticated MCP lookup.
+            return None
+        return render(action, data), {
+            "last_appointment_id": data["id"],
+            "last_appointment_version": data["version"],
+        }
+
+
+def _interruption_reply(error: str) -> str:
+    reason = "timed out" if error == "planning_timeout" else "was interrupted"
+    return f"The request {reason} before any change was submitted. Please try again."
 
 
 def unknown_reply(turn_id: UUID) -> str:
     return f"Turn interrupted. Check operation {uuid5(turn_id, 'mutation')} before retrying any change."
 
 
-async def _reclaim(conn: AsyncConnection, row: Data, now: datetime) -> Recovery:
-    """Fence the old worker before releasing the DB connection for reconciliation."""
+async def _recovery(conn: AsyncConnection, row: Data, deadline: datetime) -> Recovery:
     prior = row["active_turn"]
-    deadline = now + LEASE
     step = await conn.scalar(select(func.max(tool_runs.c.step)).where(tool_runs.c.turn_id == prior))
-    await conn.execute(
-        update(conversations).where(conversations.c.id == row["id"]).values(lease_until=deadline)
-    )
     # Only a fenced, explicitly empty checkpoint proves no write could have left.
     # NULL on a running legacy turn lacks that guarantee.
     checkpoint = row["in_flight"]
@@ -419,9 +514,67 @@ async def _reclaim(conn: AsyncConnection, row: Data, now: datetime) -> Recovery:
         row["actor_id"],
         deadline,
         step or 0,
-        write_possible=checkpoint != {},
+        write_possible=checkpoint != {} or row["verified_result"] is not None,
     )
-    return Recovery(lease, Change.model_validate(checkpoint) if checkpoint else None)
+    try:
+        change = Change.model_validate(checkpoint) if checkpoint else None
+    except ValidationError:
+        # A damaged checkpoint cannot authorize a lookup or prove non-execution.
+        logging.getLogger(__name__).warning("Invalid recovery checkpoint")
+        change = None
+    return Recovery(lease, change, row["verified_result"])
+
+
+async def sweep_abandoned() -> None:
+    """Close expired turns locally under the row lock. Never impersonate an actor at MCP."""
+    c = conversations.c
+    for actor in USERS.values():
+        stmt = (
+            select(conversations, func.now().label("db_now"))
+            .where(
+                c.actor_id == actor,
+                c.active_turn.is_not(None),
+                c.lease_until <= func.now(),
+                c.expires_at > func.now(),
+                or_(c.in_flight == {}, c.verified_result.is_not(None)),
+            )
+            .order_by(c.lease_until)
+            .limit(RECOVERY_BATCH)
+            .with_for_update(skip_locked=True)
+        )
+        try:
+            async with transaction("agent", actor) as conn:
+                for row in (await conn.execute(stmt)).mappings():
+                    try:
+                        recovery = await _recovery(conn, dict(row), row.lease_until)
+                        if result := recovery.local_reply():
+                            await recovery.lease._finish_locked(
+                                conn,
+                                row.db_now,
+                                *result,
+                                duration_ms=0,
+                                error=None if recovery.lease.write_possible else "LeaseExpired",
+                                recovered=True,
+                            )
+                        else:
+                            # A receipt that failed verification will never
+                            # improve on retry. Leave the staged intent for
+                            # authenticated reconciliation and free a batch slot.
+                            await conn.execute(
+                                update(conversations)
+                                .where(c.id == row.id)
+                                .values(
+                                    verified_result=None,
+                                    in_flight=row.in_flight if recovery.change else None,
+                                )
+                            )
+                            logging.getLogger(__name__).warning("Unverifiable receipt deferred")
+                    except (ValidationError, ConversationError) as exc:
+                        logging.getLogger(__name__).warning(
+                            "Invalid abandoned turn (%s)", type(exc).__name__
+                        )
+        except (SQLAlchemyError, OSError) as exc:
+            logging.getLogger(__name__).warning("Turn recovery deferred (%s)", type(exc).__name__)
 
 
 async def reserve(
@@ -439,7 +592,12 @@ async def reserve(
         now: datetime = (await conn.execute(select(func.clock_timestamp()))).scalar_one()
         t, c = turns.c, conversations.c
         if row["active_turn"] and row["lease_until"] <= now:
-            return await _reclaim(conn, row, now)
+            # Fence the old worker before releasing the connection for reconciliation.
+            deadline = now + LEASE
+            await conn.execute(
+                update(conversations).where(c.id == cid).values(lease_until=deadline)
+            )
+            return await _recovery(conn, row, deadline)
         state = ConversationState.model_validate(row["state"])
         pending = state.pending_action
         current = pending.proposal_id if pending and pending.expires > now.timestamp() else None
@@ -485,6 +643,12 @@ async def reserve(
             update(conversations)
             .where(c.id == cid)
             # {} means planning, a validated Change means staged, and finish clears to NULL.
-            .values(active_turn=tid, lease_until=deadline, expires_at=now + TTL, in_flight={})
+            .values(
+                active_turn=tid,
+                lease_until=deadline,
+                expires_at=now + TTL,
+                in_flight={},
+                verified_result=None,
+            )
         )
         return Lease(tid, cid, row["timezone"], state.as_data(), history, actor, deadline)

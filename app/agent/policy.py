@@ -18,9 +18,10 @@ from app.agent.intent import (
     grounded_users,
     inspection_request,
     matches_member_request,
+    quoted_title,
     roster_request,
 )
-from app.agent.providers import MAX_NAMED_GUESTS, Action, Data, Turn, name_key
+from app.agent.turn import MAX_NAMED_GUESTS, Action, Data, Turn, name_key
 from app.schemas import INPUTS, MUTATIONS
 
 
@@ -72,9 +73,11 @@ def _constrain(
                 return clarify("intent")
             if not slot.matches(args):
                 return clarify("date_time")
-            # Only the user's title (or the documented default) is eligible.
-            if args["title"] != slot.title:
-                action = validate(Action(action.name, {**args, "title": slot.title}), tools)
+        if action.name == "book_appointment":
+            # Bind the title even after a lookup or an availability check.
+            title = slot.title if slot else quoted_title(turn.message)
+            if title is not None and args["title"] != title:
+                action = validate(Action(action.name, {**args, "title": title}), tools)
                 args = action.arguments
     if "user_id" in args:
         if not grounded_users(turn, slot) or turn.resolved_users().keys() != {args["user_id"]}:

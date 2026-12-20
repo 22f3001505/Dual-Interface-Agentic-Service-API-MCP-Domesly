@@ -153,6 +153,7 @@ async def respond(
                 correlation_id=ctx.correlation_id,
                 turn_id=lease.id,
                 record=lease.record,
+                record_commit=lease.record,
                 stage=lease.stage,
             )
     except memory.ConversationError:

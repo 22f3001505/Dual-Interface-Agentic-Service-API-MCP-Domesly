@@ -1,6 +1,6 @@
 """Keep the selected appointment and the version shown to the user together."""
 
-from app.agent.providers import Data
+from app.agent.turn import Data
 
 
 def clear_focus(state: Data) -> None:

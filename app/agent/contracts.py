@@ -11,8 +11,8 @@ from referencing import Registry
 
 from app.agent.calendar_pages import PAGE_SIZE, cap_calendar_page
 from app.agent.client import ToolUnavailable
-from app.agent.providers import Action, Data
 from app.agent.replies import ERRORS
+from app.agent.turn import Action, Data
 from app.schemas import INPUTS, MUTATIONS, OUTPUTS, Result
 
 

@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 
 from app import db
 from app.agent import memory
-from app.agent.providers import Action
+from app.agent.turn import Action
 from app.identity import USERS
 
 
@@ -53,7 +53,16 @@ async def exercise(cid):
     )
     await old.stage(action)
     assert old.write_possible
+    async with db.transaction("agent", actor) as conn:
+        await conn.execute(
+            update(memory.conversations)
+            .where(memory.conversations.c.id == cid)
+            .values(verified_result={"operation_id": str(uuid4()), "tool": action.name})
+        )
     await wait_past(old.deadline)
+    # Discard an unrelated receipt once, leaving the original pending intent
+    # available for an authenticated lookup without blocking later batches.
+    await memory.sweep_abandoned()
     try:
         await old.renew()
     except memory.ConversationError as exc:
@@ -63,6 +72,7 @@ async def exercise(cid):
 
     recovered = await memory.reserve(*args)
     assert recovered.change.arguments["appointment_id"] == target
+    assert recovered.receipt is None and recovered.local_reply() is None
     assert recovered.lease.step == 1
     for task in (
         old.renew(),
@@ -78,6 +88,52 @@ async def exercise(cid):
             raise AssertionError("Stale worker retained write access")
     result = await recovered.lease.finish("unknown", {}, "unknown", duration_ms=1, recovered=True)
     assert await memory.reserve(*args) == result
+
+    # MCP cleanup times out after the receipt committed but before record()
+    # returned to the worker. The terminal step must follow the durable step.
+    cleanup_args = (actor, cid, uuid4(), "Confirm cancellation", uuid4(), uuid4())
+    cleanup = await memory.reserve(*cleanup_args)
+    op = str(uuid5(cleanup.id, "mutation"))
+    await cleanup.stage(Action(action.name, {**action.arguments, "operation_id": op}))
+    snapshot = {
+        "id": target,
+        "title": "Private receipt",
+        "timezone": "UTC",
+        "start_at": "2390-03-01T10:00:00Z",
+        "end_at": "2390-03-01T11:00:00Z",
+        "status": "cancelled",
+        "version": 2,
+        "organizer_id": str(actor),
+        "members": [{"id": str(actor), "name": "Sam", "role": "organizer"}],
+    }
+    await cleanup.record(
+        {"tool": action.name, "status": "committed", "arguments": {"operation_id": op}}, snapshot
+    )
+    cleanup.step = 0
+    reply = await cleanup.finish(
+        memory.unknown_reply(cleanup.id), {}, "unknown", duration_ms=60000, error="TimeoutError"
+    )
+    assert reply["status"] == "completed" and target in reply["reply"]
+    assert await memory.reserve(*cleanup_args) == reply
+    events = await memory.inspect(actor, cid, 10, 0, runs=True)
+    steps = [row["event"] for row in events if row["turn_id"] == cleanup.id]
+    assert [event["status"] for event in steps] == ["committed", "completed"]
+    assert steps[-1]["recovered"] and steps[-1]["error"] == "TimeoutError"
+    assert "Private receipt" not in str(steps)
+
+    # Losing the acknowledgement of an earlier planning step must also
+    # preserve step order and the specific pre-write failure.
+    stalled_args = (actor, cid, uuid4(), "Look up a meeting", uuid4(), uuid4())
+    stalled = await memory.reserve(*stalled_args)
+    await stalled.record({"status": "selected"})
+    stalled.step = 0
+    saved = await stalled.interrupted_before_write(error="planning_timeout", duration_ms=60000)
+    assert saved["status"] == "completed" and "before any change" in saved["reply"]
+    assert await memory.reserve(*stalled_args) == saved
+    events = await memory.inspect(actor, cid, 10, 0, runs=True)
+    steps = [row["event"] for row in events if row["turn_id"] == stalled.id]
+    assert [event["status"] for event in steps] == ["selected", "completed"]
+    assert steps[-1]["error"] == "planning_timeout"
 
     # Simulate a preview planned 45s earlier. A replay keeps the saved expiry.
     preview_args = (actor, cid, uuid4(), "Cancel it", uuid4(), uuid4())
@@ -102,6 +158,31 @@ async def exercise(cid):
     assert deadline >= before.timestamp() + 300
     assert await memory.reserve(*preview_args) == reply
     assert await expiry() == deadline
+
+    # A worker that disappeared during planning cannot submit a late change.
+    planning_args = (actor, cid, uuid4(), "Plan a meeting", uuid4(), uuid4())
+    planning = await memory.reserve(*planning_args)
+    async with db.transaction("agent", actor) as conn:
+        await conn.execute(
+            update(memory.conversations)
+            .where(memory.conversations.c.id == cid)
+            .values(lease_until=func.now() - timedelta(seconds=1))
+        )
+    await asyncio.gather(memory.sweep_abandoned(), memory.sweep_abandoned())
+    messages = await memory.inspect(actor, cid, 1, 0, runs=False)
+    assert len(messages) == 2 and messages[-1]["status"] == "completed"
+    assert "before any change" in messages[-1]["content"]
+    events = await memory.inspect(actor, cid, 10, 0, runs=True)
+    recovered = [row["event"] for row in events if row["turn_id"] == planning.id]
+    assert len(recovered) == 1 and recovered[0]["recovered"]
+    assert "operation_id" not in recovered[0]
+    try:
+        await planning.finish("late", {}, duration_ms=1)
+    except memory.ConversationError as exc:
+        assert exc.code == "lease_lost"
+    else:
+        raise AssertionError("Swept turn could be overwritten")
+    assert (await memory.reserve(*planning_args))["reply"] == messages[-1]["content"]
     async with db.transaction("agent", actor) as conn:
         await conn.execute(
             update(memory.conversations)

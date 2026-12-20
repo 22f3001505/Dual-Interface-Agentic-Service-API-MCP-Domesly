@@ -9,9 +9,9 @@ import pytest
 from mcp.types import Tool
 
 from app.agent.demo import DemoProvider
-from app.agent.providers import QUESTIONS, Turn
 from app.agent.runtime import Agent
 from app.agent.state import ConversationState
+from app.agent.turn import QUESTIONS, Turn
 from app.schemas import INPUTS
 
 ACTOR = uuid4()

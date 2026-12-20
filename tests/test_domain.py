@@ -1,6 +1,9 @@
 """Pure scheduling policies and transaction-boundary failures, without a running database."""
 
+import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -263,8 +266,18 @@ async def test_rejected_read_is_audited_without_echoing_sql(
     assert "sensitive SQL" not in str(params) and "private input" not in str(params)
 
 
-async def test_successful_read_survives_audit_writer_outage(monkeypatch, capsys):
-    from contextlib import asynccontextmanager
+@pytest.mark.parametrize("queue_status", ["queued", "disabled", "unavailable", "full"])
+async def test_read_requires_durable_queue_during_audit_writer_outage(
+    queue_status: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    path = tmp_path if queue_status == "unavailable" else tmp_path / "pending.db"
+    queue = scheduling.audit_queue
+    monkeypatch.setattr(queue, "PATH", None if queue_status == "disabled" else str(path))
+    if queue_status == "full":
+        monkeypatch.setattr(queue, "MAX_PENDING", 0)
 
     @asynccontextmanager
     async def transaction(role, actor):
@@ -273,7 +286,8 @@ async def test_successful_read_survives_audit_writer_outage(monkeypatch, capsys)
         yield object()
 
     monkeypatch.setattr(scheduling, "transaction", transaction)
-    monkeypatch.setattr(scheduling, "_read", AsyncMock(return_value=s.Users(users=[])))
+    users = s.Users(users=[s.User(id=GUEST, name="Private guest", timezone="UTC")])
+    monkeypatch.setattr(scheduling, "_read", AsyncMock(return_value=users))
     request_id = uuid4()
     result = await scheduling.execute(
         "find_users",
@@ -284,7 +298,17 @@ async def test_successful_read_survives_audit_writer_outage(monkeypatch, capsys)
         conversation_id=None,
         source="rest",
     )
-    assert result.ok and result.data == {"users": []}
+    if queue_status == "queued":
+        assert result.ok and result.data == users.model_dump(mode="json")
+        (event,) = queue._batch()
+        assert event.status == "read" and event.request_id == request_id
+        assert b"Private guest" not in path.read_bytes()
+    else:
+        assert not result.ok and result.status_code == 503 and not result.data
+        assert result.error and result.error.code == "unavailable"
+        assert "Private guest" not in result.model_dump_json()
     log = capsys.readouterr().out
-    assert "audit_unavailable" in log and str(request_id) in log
-    assert "private query" not in log and "credentials" not in log
+    entry = json.loads(log)
+    assert entry["event"] == "audit_unavailable" and entry["request_id"] == str(request_id)
+    assert entry["queue"] == queue_status and entry["status"] == "read"
+    assert "private query" not in log and "credentials" not in log and "Private guest" not in log

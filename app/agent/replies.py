@@ -3,7 +3,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.agent.providers import Action, Data
+from app.agent.turn import Action, Data
 
 ERRORS = {
     "conflict": "That time or member conflicts with the current schedule.",

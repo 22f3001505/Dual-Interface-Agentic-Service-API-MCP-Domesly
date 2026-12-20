@@ -16,7 +16,7 @@ fi
 export API_PORT=${TEST_API_PORT:-18000} MCP_PORT=${TEST_MCP_PORT:-18001} AGENT_PORT=${TEST_AGENT_PORT:-18002}
 export COMPOSE_PROJECT_NAME="domesly-check-$(python -c 'import uuid;print(uuid.uuid4().hex[:10])')"
 case "${1:-}" in
-    --benchmark-replicas)
+    --benchmark-replicas|--benchmark-capacity)
         export COMPOSE_FILE=compose.yaml:compose.replicas.yaml
         export DOMESLY_LOAD_SECONDS=${DOMESLY_LOAD_SECONDS:-180}
         ;;
@@ -34,7 +34,7 @@ case "${1:-}" in
         # Writable by the unprivileged container UID. Files contain only execution counts.
         chmod 0777 "$REPORTS"
         ;;
-    *) echo "Usage: scripts/check.sh [--benchmark|--benchmark-live|--benchmark-history|--benchmark-replicas]" >&2; exit 2 ;;
+    *) echo "Usage: scripts/check.sh [--benchmark|--benchmark-live|--benchmark-history|--benchmark-replicas|--benchmark-capacity]" >&2; exit 2 ;;
 esac
 cleanup() {
     status=$?
@@ -56,7 +56,9 @@ if [ "${1:-}" = "--benchmark-history" ]; then
     exit 0
 fi
 if [ -z "$WORK" ]; then
-    if [ "${1:-}" = "--benchmark-replicas" ]; then
+    if [ "${1:-}" = "--benchmark-capacity" ]; then
+        python -m scripts.capacity_check
+    elif [ "${1:-}" = "--benchmark-replicas" ]; then
         python -m scripts.load_check --replicas
     else
         python -m scripts.load_check

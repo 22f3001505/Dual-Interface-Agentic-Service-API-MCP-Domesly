@@ -4,8 +4,8 @@ from pydantic import Field, ValidationError
 
 from app.agent.focus import clear_focus
 from app.agent.intent import command_text
-from app.agent.providers import Action, Data, Turn
 from app.agent.replies import render
+from app.agent.turn import Action, Data, Turn
 from app.schemas import CalendarCursor, ListAppointments
 
 PAGE_SIZE = 10

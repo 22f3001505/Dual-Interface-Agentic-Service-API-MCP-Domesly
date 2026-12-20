@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.agent.focus import clear_focus, select_focus
-from app.agent.providers import Action, Data, Turn, name_key
+from app.agent.turn import Action, Data, Turn, name_key
 from app.identity import USERS
 
 MEETING_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -210,6 +210,20 @@ def guest_names(text: str) -> tuple[str, ...]:
     return tuple(re.split(SEPARATOR, name_key(text))) if text else ()
 
 
+def direct_booking(message: str) -> bool:
+    """Keep alternatives, conditions and multi-action requests on the full planner."""
+    text = re.sub(r'"[^"]*"', "", command_text(message)).lower()
+    return bool(
+        re.match(r"^(?:book|schedule|arrange|create|pencil in|set up|reserve)\b", text)
+        and not re.search(r"\b(?:or|if|unless|instead|cancel|move|reschedule|another)\b", text)
+    )
+
+
+def quoted_title(message: str) -> str | None:
+    titles = re.findall(r'\b(?:titled|called|use exactly)\s+"([^"]+)"', message, re.I)
+    return titles[0] if len(titles) == 1 else None
+
+
 def schedule_request(turn: Turn) -> SlotRequest | None:
     """Recognizable requests constrain the allowed participant set and time in either mode."""
     current = command_text(turn.message)
@@ -366,6 +380,19 @@ def resume_member(turn: Turn) -> None:
     turn.resumed_member = True
 
 
+def _invited_names(text: str) -> set[str]:
+    """Keep unexpected words in an invitation so a partial plan requires clarification."""
+    names: set[str] = set()
+    for match in re.finditer(r"\b(?:with|invite|inviting)\s+", text):
+        clause = re.split(
+            r"[.!?;]|,?\s+(?:from|at|on|for|in|today|tomorrow|starting|called|titled|and check|and invite)\b",
+            text[match.end() :],
+            maxsplit=1,
+        )[0]
+        names.update(re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*", clause.strip()))
+    return names
+
+
 def grounded_users(turn: Turn, slot: SlotRequest | None) -> bool:
     """Reject partial searches and name guesses even if the model returned valid IDs."""
     directory = turn.directory()
@@ -378,6 +405,13 @@ def grounded_users(turn: Turn, slot: SlotRequest | None) -> bool:
     # Broader language may mention a local participant the planner never
     # looked up. Local names can veto an omission, never supply an ID.
     text = re.sub(r'"[^"]*"', "", name_key(turn.message))
+    if direct_booking(turn.message):
+        # A complete invitation clause may include names absent from our
+        # directory. The model must not silently drop an unknown participant.
+        requested = _invited_names(text)
+        requested -= {name_key(name) for name, uid in USERS.items() if uid == turn.actor_id}
+        if not requested <= directory.keys():
+            return False
 
     def mentioned(name: str) -> bool:
         pattern = r"(?<![\w'-])" + re.escape(name) + r"(?![\w-]|'(?!s\b))"

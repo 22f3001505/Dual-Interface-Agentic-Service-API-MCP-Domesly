@@ -220,3 +220,21 @@ def test_invalid_or_conflicting_saved_state_fails_closed():
             Change(name=name, arguments=args)
     with pytest.raises(ValidationError):
         ConversationState(booking_draft="Book", availability_draft="Check")
+
+
+@pytest.mark.parametrize("checkpoint", [{}, {"name": "broken"}, None])
+async def test_invalid_receipt_never_proves_no_write(checkpoint):
+    row = {
+        "actor_id": uuid4(),
+        "id": uuid4(),
+        "timezone": "UTC",
+        "active_turn": uuid4(),
+        "in_flight": checkpoint,
+        "verified_result": {"operation_id": str(uuid4())},
+    }
+    conn = AsyncMock()
+    conn.scalar.return_value = 1
+    recovery = await memory._recovery(conn, row, datetime.now(UTC))
+    assert recovery.lease.write_possible
+    assert recovery.change is None
+    assert recovery.local_reply() is None

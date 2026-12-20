@@ -16,7 +16,7 @@ from app.agent.intent import (
     roster_request,
     schedule_request,
 )
-from app.agent.providers import Action, Data, Turn
+from app.agent.turn import Action, Data, Turn
 
 
 def _users(turn: Turn, names: tuple[str, ...]) -> list[str] | Action:
