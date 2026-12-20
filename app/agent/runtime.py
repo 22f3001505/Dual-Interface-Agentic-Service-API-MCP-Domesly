@@ -27,6 +27,7 @@ from app.agent.intent import (
     cancel_request,
     clarify,
     grounded_users,
+    guest_lookup,
     guest_names,
     inspection_request,
     matches_member_request,
@@ -563,6 +564,12 @@ class Agent:
                 action = Action(
                     "list_meeting_members", {"appointment_id": turn.state["last_appointment_id"]}
                 )
+            if (
+                self.provider.confirm_writes
+                and action == clarify("member")
+                and "find_users" in allowed
+            ):
+                action = guest_lookup(turn) or action
             if action.name == "clarify":
                 topic = action.arguments.get("topic")
                 if not isinstance(topic, str) or topic not in QUESTIONS:

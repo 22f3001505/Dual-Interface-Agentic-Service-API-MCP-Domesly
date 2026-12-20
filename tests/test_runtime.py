@@ -1406,3 +1406,32 @@ async def test_model_stops_after_availability_without_issuing_a_write(
     assert ("yes or no" in reply) == expect_preview
     assert ("pending_action" in request.state) == expect_preview
     assert [c.name for c in client.calls] == ["find_users", "check_availability"]
+
+
+async def test_planner_clarifying_a_named_guest_gets_one_directory_lookup():
+    request = turn('Arrange a call called "Budget" with Rahul. Start at 2030-05-07T10:00:00+05:30.')
+    ask = Action("clarify", {"topic": "member"})
+    client = Stub(ok({"users": [RAHUL]}))
+    planner = Script(ask, ask)
+    assert await client.agent(planner).execute(request) == QUESTIONS["member"]
+    assert client.calls == [Action("find_users", {"query": "Rahul"})]
+    assert planner.choose.await_count == 2
+    assert "pending_action" not in request.state
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        'Call it "Plan with Rahul".',
+        "Arrange a call with Bob.",
+        "Arrange a call with Rah.",
+        "Arrange a call with Rahul Singh.",
+        "Arrange a call with Rahul. Invite Priya.",
+    ],
+)
+async def test_clarification_never_guesses_a_guest_to_look_up(message):
+    request = turn(message)
+    client = Stub()
+    planner = Script(Action("clarify", {"topic": "member"}))
+    assert await client.agent(planner).execute(request) == QUESTIONS["member"]
+    assert not client.calls

@@ -351,6 +351,24 @@ def grounded_users(turn: Turn, slot: SlotRequest | None) -> bool:
     )
 
 
+def guest_lookup(turn: Turn) -> Action | None:
+    """Try one explicit first name before asking the user to repeat it."""
+    if turn.observations:
+        return None
+    # Only recognize unquoted, standalone invitation clauses. A local match
+    # can suggest a search string, never supply an ID or authorize a write.
+    text = re.sub(r'"[^"]*"', "", name_key(turn.message))
+    names = re.findall(
+        rf"\b(?:with|invite) ({NAME})(?=[.?!,]|$| (?:on |at |today\b|tomorrow\b|for ))",
+        text,
+    )
+    if len(names) == 1:
+        for name, user_id in USERS.items():
+            if user_id != turn.actor_id and name_key(name) == names[0]:
+                return Action("find_users", {"query": name})
+    return None
+
+
 def move_request(turn: Turn) -> re.Match[str] | None:
     """Merge a bare time or a repeated move command with the open clarification."""
     text = command_text(turn.message).lower()
