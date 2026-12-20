@@ -151,7 +151,9 @@ sequenceDiagram
     A-->>U: Verified outcome
 ```
 
-A planner never holds a database connection while waiting for an external tool or model. A 90-second lease serializes turns within one conversation. The next message after expiry fences the old worker with a new deadline. Recovery performs a read-only MCP operation lookup for a checkpointed write and restores verified results. Unverifiable outcomes end as `unknown` with no pending action. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
+A planner never holds a database connection while waiting for an external tool or model. A 90-second lease serializes turns within one conversation. The next message after expiry fences the old worker with a new deadline.
+
+The agent sets `in_flight` to an empty JSON object on reservation. An interrupted worker that leaves this marker could not have submitted a change. Before the first write, the agent replaces the marker with a validated change. Recovery performs a read-only MCP operation lookup for that change and restores verified results. Unverifiable outcomes end as `unknown` with no pending action. Finalization clears the checkpoint to SQL `NULL`. A running legacy turn with SQL `NULL` lacks evidence of what was submitted, so it also ends as `unknown`. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
 
 ## Concurrent requests and retries
 

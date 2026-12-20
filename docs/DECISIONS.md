@@ -44,7 +44,7 @@ Discovery and tool calls use one SDK session and one HTTP pool per actor and tur
 
 ## 9 · Precompute protocol contracts and separate readiness probes
 
-Build all 13 MCP definitions and reusable output validators once per MCP process. Each discovery receives a deep copy so a caller or SDK cache cannot modify a later response. The adapter validates the serialized envelope against its advertised schema and returns the same data as text and structured content. Building the catalog on every discovery did the same CPU work inside the event loop. The new approach pays a fixed startup and memory cost.
+Build all 13 MCP definitions once per MCP process. Each discovery receives a deep copy so a caller or SDK cache cannot modify a later response. The adapter checks the success or failure envelope and validates successful payloads with the compiled Pydantic model that defines each output schema. It serializes the validated values to both text and structured content. Contract tests check both encodings against the advertised schema. This avoids walking the full schema in Python on the event loop for every calendar page.
 
 The shared HTTP factory accepts a readiness function. The scheduler checks both database roles concurrently. Only the agent imports the planning and MCP client dependencies and probes the model catalog. An overall three-second deadline leaves time for the Docker health client to receive an unavailable response.
 
@@ -64,6 +64,8 @@ A conversation serializes work, but two clients can display different previews a
 
 The agent has no scheduler table privileges. It checkpoints its intended change before submission, then calls the MCP tool with a deterministic operation ID. The reply, state, lease release and terminal step share one agent transaction. After a crash, one worker takes a new deadline for the old turn. Each step checks the active turn and deadline under lock. Recovery reads the operation through MCP without holding a database connection and verifies the stored result against the checkpoint. Missing evidence yields an unknown outcome. No automatic retry creates another appointment.
 
+Since 1.4.1 a new turn starts with an explicitly empty checkpoint. If recovery observes it under the conversation lock, the old worker has yet to stage any change. Taking the new lease prevents the old worker from staging one later. The agent can report the interruption without directing the caller to a nonexistent operation. A legacy running turn with a null checkpoint still needs the conservative unknown outcome.
+
 ## 14 · Order reservations before enforcing exact conflicts
 
 PostgreSQL's range exclusion constraint protects the calendar even when multiple processes issue writes. A mixed run revealed a deadlock while competing bookings returned the expected HTTP outcomes. The writer now obtains transaction-scoped advisory locks in sorted order for each affected participant and UTC date before inserting or moving reservations. Moving an appointment covers the original and new dates. A half-open range ending at midnight excludes the following date. Each key combines a 40-bit UUID prefix and a 22-bit date ordinal. Collisions can introduce harmless extra waiting. Disjoint appointments on the same participant-day also serialize. The full UUID and precise time range remain subject to the exclusion constraint. A deadlock returns a retryable service error, never a claim that a slot is occupied.
@@ -71,3 +73,7 @@ PostgreSQL's range exclusion constraint protects the calendar even when multiple
 ## 15 · Seek through visible calendar rows
 
 A cursor represents an ordered position in `(start_at, id)`. Every request rechecks visibility. Read one extra parent row to detect continuation and hydrate at most 100 meetings per page. For time filters the eight-hour database constraint gives a safe lower bound on indexed start times. Keep the exact end-time comparison for meetings that span the left edge. Reader policies first match the caller’s own membership and avoid repeated function calls for that row.
+
+## 16 · Recheck deadlines after database waits
+
+An upcoming meeting can begin while a request waits for a participant lock, an index entry or its audit write. Recheck the old and proposed starts after the final awaited statement and before leaving the transaction. A late rejection rolls back the mutation, operation snapshot and success audit together. A verified replay of a previous commit returns its original snapshot even after the start. The check cannot guarantee the physical time of the final commit or response delivery.

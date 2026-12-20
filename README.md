@@ -15,7 +15,7 @@ The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM
 
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
-The [engineering review](docs/SCORECARD.md) explains remaining risks. The [verification report](docs/TEST_REPORT.md) records measured results and reproduction steps.
+The [1.4.1 review](docs/REVIEW_1_4_1.md) covers the latest fixes, measurements and limits. The [engineering review](docs/SCORECARD.md) discusses design tradeoffs.
 
 ## Connect
 
@@ -93,6 +93,7 @@ This is a local assessment deployment for a closed four-person directory. Option
 - [Design decisions and trade-offs](docs/DECISIONS.md)
 - [Security controls and residual risks](docs/SECURITY.md)
 - [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
-- [Test report](docs/TEST_REPORT.md)
+- [1.4.1 verification and regressions](docs/REVIEW_1_4_1.md)
+- [1.4.0 test report](docs/TEST_REPORT.md)
 - [Domesly 1.4 changes and upgrade notes](docs/RELEASE_1_4.md)
 - [Status and submission checklist](PROJECT_STATUS.md)

@@ -1,10 +1,10 @@
-# Domesly 1.4.0 status
+# Domesly 1.4.1 candidate
 
 Domesly provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. The database remains private to Compose.
 
 ## Local validation
 
-The [test report](docs/TEST_REPORT.md) covers the isolated suite, dependency failures, real model workflows, populated calendar pages and mixed traffic. The [engineering review](docs/SCORECARD.md) covers risks the suite cannot settle. Earlier checklist totals have been retired. In particular, the previous checklist passed while stale confirmations could target the wrong meeting.
+The [1.4.1 report](docs/REVIEW_1_4_1.md) covers the latest fixes and verification. The [1.4.0 report](docs/TEST_REPORT.md) preserves the baseline, including earlier live model and upgrade results. The [engineering review](docs/SCORECARD.md) explains remaining tradeoffs.
 
 **Compatibility change** — Send the `proposal_id` from the specific preview with an affirmative or negative reply. Upgrade all three services together using the [1.4 instructions](docs/RELEASE_1_4.md).
 
@@ -18,7 +18,7 @@ The [test report](docs/TEST_REPORT.md) covers the isolated suite, dependency fai
 - [x] Tests covering duplicate requests, concurrent REST and MCP changes, outage recovery and real model behavior
 - [x] Reproducible latency, CPU and memory measurements with a separate release benchmark
 - [x] GitHub Actions configuration, strict mypy and a 95% application statement coverage threshold
-- [x] [Architecture and diagrams](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [security](docs/SECURITY.md), [requirements](docs/REQUIREMENTS_MATRIX.md) and [verification](docs/TEST_REPORT.md)
+- [x] [Architecture and diagrams](docs/ARCHITECTURE.md), [decisions](docs/DECISIONS.md), [security](docs/SECURITY.md), [requirements](docs/REQUIREMENTS_MATRIX.md) and [verification](docs/REVIEW_1_4_1.md)
 - [x] [Demo walkthrough and interview questions](docs/DEMO_GUIDE.md)
 
 ## Scope and remaining limitations
