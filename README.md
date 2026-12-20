@@ -10,9 +10,7 @@ The Vercel deployment uses Neon PostgreSQL and the demo planner. Documentation a
 
 ## Start locally
 
-**Upgrading an existing installation?** Keep your existing `.env`. If you used the old Compose default, set `COMPOSE_PROJECT_NAME=domesly` in that file before starting the stack so Docker reuses your existing database, credentials and audit volumes. Fresh installations use the new project name automatically.
-
-**Try the complete workflow.** You need Docker with Compose v2.20.2 or newer, a running Docker engine and Python 3.10+ for the optional host demo. The repository contains [docker-compose.yml](docker-compose.yml). Skip the clone and directory change if you are already in the checkout. The first build downloads pinned images and packages.
+Use Docker Compose v2.20.2 or newer and Python 3.10+ for the demo. If you already have a database, follow the [upgrade steps](#upgrade-an-existing-installation) to reuse your volumes and credentials.
 
 ```sh
 git clone https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly.git
@@ -23,7 +21,7 @@ docker compose ps
 python3 scripts/demo.py --restart
 ```
 
-The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM in Asia/Kolkata, adds Priya, moves the meeting to 11 AM and restarts **only the agent**. It then retrieves the attendees, asks for confirmation, cancels the meeting and checks its status through REST. The script prints the recorded steps. A successful run ends with `REST verified cancelled at version 4` followed by the trace. Omit `--restart` to keep the agent running throughout.
+The [demo](docs/DEMO_GUIDE.md) books a meeting with Rahul, adds Priya, reschedules and restarts the agent. It checks that the conversation survived, then confirms cancellation. Expect `REST verified cancelled at version 4`. On a reused demo stack, keep tomorrow’s 10 AM and 11 AM slots free in Asia/Kolkata. Omit `--restart` to leave the agent running.
 
 For a repeatable evaluation without restarting a service, use Python 3.13 and uv after the stack is healthy.
 
@@ -36,7 +34,7 @@ The [evaluator](scripts/evaluate.py) discovers tools with the MCP SDK, checks an
 
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
-The [1.4.4 review](docs/REVIEW_1_4_4.md) covers the latest fixes, measurements and limits. For an existing installation, see [the upgrade procedure](docs/REVIEW_1_4_4.md#upgrade). The [engineering review](docs/SCORECARD.md) discusses design tradeoffs.
+To stop the stack, use `docker compose down`. Named volumes retain credentials, appointments and conversations. For startup issues, run `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. If you change ports in `.env`, export the same values before running the demo.
 
 ## Connect
 
@@ -78,7 +76,21 @@ unset TOKEN
 
 Use a fresh key for each new message or scheduling mutation. Retry a particular request with its original key and body. A `completed` turn can contain a clarification or rejection. For `unknown` outcomes, check the operation ID in the reply before requesting another change.
 
-See [REST and MCP examples](docs/INTERFACES.md) for a booking made over REST and changed by an independent MCP client. The [demo guide](docs/DEMO_GUIDE.md) includes a short interview walkthrough.
+The [REST and MCP examples](docs/INTERFACES.md) show how to book over REST and change the same appointment with an independent MCP client.
+
+## Upgrade an existing installation
+
+Keep your original `.env` and Compose project name. If you used the old default, set `COMPOSE_PROJECT_NAME=domesly` in `.env` before running Compose. Back up PostgreSQL and preserve the database, credential and audit volumes together.
+
+Version 1.4.4 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
+
+```sh
+docker compose stop agent api mcp
+docker compose up --build -d --wait
+docker compose ps -a
+```
+
+Check that `migrate` exited successfully and all four long-running services are healthy. Request a fresh preview for decisions created before revision `0003`. Before rolling back from `0007`, reconcile outstanding operations because the downgrade drops the private receipt column.
 
 ## Develop and verify
 
@@ -94,37 +106,14 @@ uv run --frozen pip-audit --local --progress-spinner off
 scripts/check.sh
 ```
 
-`scripts/check.sh` runs the full test suite with a fresh Compose project on loopback ports 18000–18002, exercises agent, MCP and database restarts and verifies that reads survive an audit-writer outage, combines coverage from the host and all three application processes, enforces at least 95% statement coverage, then removes only that test project's containers and volumes. Set `DOMESLY_LOAD_SECONDS=180` to add contested bookings and concurrent agent workflows. Override `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT` if necessary. For targeted integration tests against an already running **demo** stack, use `uv run --frozen pytest -q tests/test_mcp.py`. Integration tests create real synthetic records.
-
-### Measure release performance
-
-Run `scripts/check.sh --benchmark-replicas` for a three-minute test with two processes each of REST, MCP and the demo agent on ephemeral loopback ports. This mode needs Docker Compose 2.24.4 or later for the test override. It checks one shared rate limit, races the same operation over two independent MCP sessions, and switches agent replicas between messages. The generator submits four booking races and one two-turn conversation every second. `DOMESLY_LOAD_SECONDS` controls the run length.
-
-Run `scripts/check.sh --benchmark-capacity` for a short test of read and booking throughput across two REST replicas. It increases concurrency from 4 to 64, sends a burst of 128 requests, then checks agent admission across two replicas. The [capacity check](scripts/capacity_check.py) verifies the final records, rate limits and audit counts in a disposable database.
-
-Run `scripts/check.sh --benchmark-history` to time a single appointment with one committed change and 100,000 prior reads. After timing, the test reschedules that appointment 101 times and checks that both pages contain all 102 changes exactly once. It uses a disposable database.
-
-Run `scripts/check.sh --benchmark` or `make benchmark` for a 180-second test in fresh containers without coverage tracing. It seeds 10,000 four-person appointments and compares first, deep-offset, cursor, overlap and MCP pages. Every two seconds, four pairs of organizers race to book shared guests while two people independently list their populated calendars and ask who is attending. The harness checks actual HTTP results against PostgreSQL audit and turn counts. It reports latency, throughput, concurrency, quota waits, CPU and memory. Missing Docker samples are reported as unavailable.
-
-For a short check use `DOMESLY_LOAD_SECONDS=30 DOMESLY_LOAD_LANES=2 scripts/check.sh --benchmark`. Choose 1–5 simultaneous contested bookings. `DOMESLY_LOAD_INTERVAL_MS=0` runs consecutive batches within the per-actor rolling quotas. The [live-model benchmark](docs/AGENT.md#verify-with-ollama) is opt-in. The normal `scripts/check.sh` run includes tests and coverage tracing, so use the separate benchmark for release timings.
-
-To stop the regular stack, run `docker compose down`. Named volumes retain credentials, appointments and conversations. Never discard individual password volumes while keeping the database. For startup problems inspect `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. Port overrides in `.env` change Compose bindings. Export matching port values in your shell before running the host demo.
+`scripts/check.sh` creates a disposable Compose project, runs the tests, checks restart and outage recovery, enforces 95% application statement coverage and removes the test stack. Override the default loopback ports 18000–18002 with `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT`. See the [test report](docs/TEST_REPORT.md) for results and benchmark commands.
 
 ## Scope
 
-The local and hosted assessment environments each use a closed four-person directory. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Peak duration is eight hours, minimum five minutes. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
+The local and hosted services each use four synthetic accounts. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Meetings last between five minutes and eight hours. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
 
-## Engineering notes
+## Documentation
 
-- [Public deployment and evaluator](docs/HOSTED.md)
-- [Architecture, schema and sequence diagrams](docs/ARCHITECTURE.md)
-- [Design decisions and trade-offs](docs/DECISIONS.md)
-- [Security controls and residual risks](docs/SECURITY.md)
-- [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
-- [1.4.4 verification and migration](docs/REVIEW_1_4_4.md)
-- [Operator retention procedure](docs/SECURITY.md#operator-retention)
-- [1.4.2 verification and migration](docs/REVIEW_1_4_2.md)
-- [1.4.1 verification and regressions](docs/REVIEW_1_4_1.md)
-- [1.4.0 test report](docs/TEST_REPORT.md)
-- [Version 1.4 changes and upgrade notes](docs/RELEASE_1_4.md)
-- [Status and submission checklist](PROJECT_STATUS.md)
+- [Agent behavior and live models](docs/AGENT.md) · [REST and MCP reference](docs/INTERFACES.md) · [Hosted access](docs/HOSTED.md)
+- [Architecture and diagrams](docs/ARCHITECTURE.md) · [Design decisions](docs/DECISIONS.md) · [Security and retention](docs/SECURITY.md)
+- [Requirements and tests](docs/REQUIREMENTS_MATRIX.md) · [Verification results](docs/TEST_REPORT.md) · [Submission checklist](PROJECT_STATUS.md)
