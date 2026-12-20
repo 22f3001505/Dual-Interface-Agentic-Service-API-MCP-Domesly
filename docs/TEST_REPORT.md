@@ -1,6 +1,6 @@
-# Domesly 1.4.0 verification
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.0 verification
 
-For the public submission, see [the Vercel evaluator](HOSTED.md), [submission status](../PROJECT_STATUS.md) and [CI results](https://github.com/22f3001505/Domesly/actions/workflows/ci.yml).
+For the public submission, see [the Vercel evaluator](HOSTED.md), [submission status](../PROJECT_STATUS.md) and [CI results](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml).
 
 See the [1.4.1 report](REVIEW_1_4_1.md), [1.4.2 report](REVIEW_1_4_2.md), [1.4.3 report](REVIEW_1_4_3.md) and [1.4.4 report](REVIEW_1_4_4.md) for subsequent reviews and test results.
 

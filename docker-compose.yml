@@ -1,7 +1,7 @@
-name: domesly
+name: dual-interface-agentic-service-api-mcp-domesly
 
 x-image: &image
-  image: ${COMPOSE_PROJECT_NAME:-domesly}-app:local
+  image: ${COMPOSE_PROJECT_NAME:-dual-interface-agentic-service-api-mcp-domesly}-app:local
   pull_policy: never
 
 x-app: &app

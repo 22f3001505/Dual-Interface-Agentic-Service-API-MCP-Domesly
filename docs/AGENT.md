@@ -1,4 +1,4 @@
-# Domesly scheduling agent
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — Scheduling agent
 
 The [runtime](../app/agent/runtime.py) drives a conversation through the same authenticated MCP tools an independent client can call. Both providers use real discovery and scheduling. The agent's own database credentials allow access to private conversation tables and the migration revision.
 

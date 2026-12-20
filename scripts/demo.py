@@ -45,6 +45,7 @@ def restart_agent() -> None:
 
 
 def demo(restart: bool) -> None:
+    print("Dual Interface Agentic Service (API & MCP, (Domesly))")
     token = subprocess.check_output(
         ["docker", "compose", "run", "--rm", "-T", "--no-deps", "bootstrap", "token", "Alice"],
         text=True,
@@ -72,7 +73,7 @@ def demo(restart: bool) -> None:
         response = call(token, url + "/messages", body)
         proposal_id = response.get("proposal_id")
         reply = response["reply"]
-        print("Domesly →", reply)
+        print("Agent →", reply)
         if not reply.startswith(expected):
             raise SystemExit("Unexpected response. Check demo mode and tomorrow's calendar.")
         if i == 0:

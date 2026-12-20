@@ -1,6 +1,6 @@
 # Requirements and evidence
 
-The scope follows Problem Statement 2.1 and the [shared project plan](https://chatgpt.com/share/6b22e41e-a0d0-83ee-bb12-fb12250b091f). The application is named **Domesly**.
+The scope follows Problem Statement 2.1 and the [shared project plan](https://chatgpt.com/share/6b22e41e-a0d0-83ee-bb12-fb12250b091f). The application is named **Dual Interface Agentic Service (API & MCP, (Domesly))**.
 
 | Requirement | Where implemented | Verification |
 |---|---|---|

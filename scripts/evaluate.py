@@ -13,6 +13,8 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from app import PROJECT_TITLE
+
 LOCAL = tuple(f"http://127.0.0.1:{port}" for port in (8000, 8001, 8002))
 
 
@@ -119,7 +121,7 @@ async def exercise(http: httpx.AsyncClient, session: ClientSession, api: str, ag
 
     start = datetime(2080, 1, 1, tzinfo=UTC) + timedelta(hours=uuid4().int % 876000)
     operation = str(uuid4())
-    title = f"Domesly evaluation {operation}"
+    title = f"{PROJECT_TITLE} evaluation {operation}"
     body = {
         "title": title,
         "start_at": start.isoformat(),

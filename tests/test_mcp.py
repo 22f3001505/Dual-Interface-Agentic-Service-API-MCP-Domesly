@@ -43,7 +43,7 @@ async def connect(url: str, headers: dict[str, str]) -> AsyncIterator[ClientSess
         ClientSession(read, write) as session,
     ):
         info = await session.initialize()
-        assert info.serverInfo.name == "Domesly"
+        assert info.serverInfo.name == "Dual Interface Agentic Service (API & MCP, (Domesly))"
         assert info.capabilities.tools is not None
         yield session
 

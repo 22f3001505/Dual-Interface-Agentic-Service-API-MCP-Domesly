@@ -1,19 +1,19 @@
-# Domesly 1.4.4 candidate
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.4 candidate
 
-Domesly provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. Compose keeps its PostgreSQL server on the private network. The hosted service uses Neon over verified TLS.
+The service provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. Compose keeps its PostgreSQL server on the private network. The hosted service uses Neon over verified TLS.
 
 ## Submission
 
-- [Public repository](https://github.com/22f3001505/Domesly), [execution instructions](README.md) and [Compose file](docker-compose.yml)
+- [Public repository](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly), [execution instructions](README.md) and [Compose file](docker-compose.yml)
 - [End-to-end evaluation](scripts/evaluate.py), [database checks](tests/test_database.py) and [outage recovery](scripts/recovery.py)
-- [REST](https://domesly.vercel.app/docs), [MCP](https://domesly.vercel.app/mcp) and [agent](https://domesly.vercel.app/agent/docs) on Vercel with Neon Free
-- [Reviewer access](docs/HOSTED.md) and [GitHub Actions results](https://github.com/22f3001505/Domesly/actions/workflows/ci.yml)
+- [REST](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs), [MCP](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) and [agent](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) on Vercel with Neon Free
+- [Reviewer access](docs/HOSTED.md) and [GitHub Actions results](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml)
 
 The authenticated HTTPS evaluation discovered 13 tools, checked missing-resource and retry errors, verified a replay across interfaces, inspected a booking through the agent and confirmed cancellation. PostgreSQL-backed history showed the two expected changes. All readiness probes returned HTTP 200. Unauthenticated requests to protected resources returned 401.
 
 ## Submission verification
 
-[GitHub Actions on `70bb5a4`](https://github.com/22f3001505/Domesly/actions/runs/50639350290) passed **597 tests** with **96.92% application statement coverage**, including the hosted adapter tests. The evaluator ran against a disposable Compose stack in CI and separately against Vercel. A read-only connection to Neon independently confirmed a cancelled appointment at version 2 and exactly one committed event for each change. The public deployment uses the same application files as this commit.
+[GitHub Actions on `70bb5a4`](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/runs/50639350290) passed **597 tests** with **96.92% application statement coverage**, including the hosted adapter tests. The evaluator ran against a disposable Compose stack in CI and separately against Vercel. A read-only connection to Neon independently confirmed a cancelled appointment at version 2 and exactly one committed event for each change. These results describe the deployment before the project was renamed.
 
 ## Earlier local validation
 

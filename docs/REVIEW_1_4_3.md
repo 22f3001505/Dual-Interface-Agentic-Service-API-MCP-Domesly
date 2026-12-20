@@ -1,4 +1,4 @@
-# Domesly 1.4.3 engineering review
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.3 engineering review
 
 The baseline was `a6b9b68`. This review covers the local assignment and uses disposable PostgreSQL and Docker Compose projects on an ARM64 Mac. Tests used synthetic appointments. Hosted CI and hosted models were outside this run.
 

@@ -1,4 +1,4 @@
-# Domesly 1.3.0
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.3.0
 
 This is a historical release. Its original test report is available in Git at `v1.3.0:docs/TEST_REPORT.md`. See the [1.4 changes](RELEASE_1_4.md) for subsequent corrections.
 

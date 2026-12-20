@@ -12,7 +12,7 @@ from fastapi.security import HTTPBearer
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
-from app import __version__, auth, db
+from app import PROJECT_TITLE, __version__, auth, db
 from app.schemas import Error, Schema
 
 if TYPE_CHECKING:
@@ -73,7 +73,12 @@ def make_app(
             await db.dispose()
 
     app = FastAPI(
-        title=f"Domesly {service.upper()}",
+        title=PROJECT_TITLE,
+        summary={
+            "api": "Scheduling REST API",
+            "agent": "Conversational agent",
+            "mcp": "MCP server",
+        }[service],
         version=__version__,
         lifespan=lifespan,
         openapi_url=None if service == "mcp" else "/openapi.json",

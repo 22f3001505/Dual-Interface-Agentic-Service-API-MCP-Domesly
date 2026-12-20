@@ -1,7 +1,7 @@
 [project]
-name = "domesly"
+name = "dual-interface-agentic-service-api-mcp-domesly"
 version = "1.4.4"
-description = "Transactional scheduling via REST, MCP and a conversational agent"
+description = "Dual Interface Agentic Service (API & MCP, (Domesly))"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.16,<2",
@@ -18,6 +18,10 @@ dependencies = [
     "tzdata",
     "uvicorn>=0.38,<1",
 ]
+
+[project.urls]
+Repository = "https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly"
+Homepage = "https://dual-interface-agentic-service-api-mcp-domesly.vercel.app"
 
 [dependency-groups]
 measurement = ["coverage>=7.10"]
@@ -42,7 +46,7 @@ ignore = ["B008"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-markers = ["integration: requires a running Domesly Compose stack"]
+markers = ["integration: requires the running scheduling stack in Docker Compose"]
 testpaths = ["tests"]
 pythonpath = ["."]
 

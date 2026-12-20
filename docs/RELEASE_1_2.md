@@ -1,4 +1,4 @@
-# Domesly 1.2 assessment changes
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.2 assessment changes
 
 | Prior review finding | Change |
 |---|---|

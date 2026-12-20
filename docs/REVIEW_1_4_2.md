@@ -1,4 +1,4 @@
-# Domesly 1.4.2 candidate review
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.2 candidate review
 
 Evaluation scope is the local backend assignment. The baseline was `b140ab2` and the revised implementation is `e3f869a`. Runs used synthetic accounts in separate Compose projects on the same ARM64 Mac with Python 3.13.5. No hosted CI or hosted model run was verified.
 

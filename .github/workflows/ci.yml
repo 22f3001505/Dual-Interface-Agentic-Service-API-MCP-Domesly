@@ -1,4 +1,4 @@
-name: Domesly verification
+name: "Dual Interface Agentic Service (API & MCP, (Domesly))"
 on: [push, pull_request]
 
 permissions:

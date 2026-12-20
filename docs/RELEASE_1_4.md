@@ -1,4 +1,4 @@
-# Domesly 1.4.0
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.0
 
 ## Upgrade and client changes
 

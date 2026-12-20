@@ -1,20 +1,22 @@
-# Domesly
+# Dual Interface Agentic Service (API & MCP, (Domesly))
 
-Domesly schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 13 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
+The service schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 13 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
 
 ## Live testing
 
-[REST API docs](https://domesly.vercel.app/docs) · [MCP endpoint](https://domesly.vercel.app/mcp) · [Agent API docs](https://domesly.vercel.app/agent/docs) · [Service index](https://domesly.vercel.app/) · [GitHub Actions](https://github.com/22f3001505/Domesly/actions/workflows/ci.yml)
+[REST API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs) · [MCP endpoint](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) · [Agent API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) · [Service index](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/) · [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml)
 
 The Vercel deployment uses Neon PostgreSQL and the demo planner. Documentation and health checks are public. Business calls and the Streamable HTTP MCP endpoint require a one-hour bearer token. An unauthenticated browser request to `/mcp` returns 401. See [hosted evaluation and token instructions](docs/HOSTED.md) for the exact commands. For immediate testing with a locally generated token, use the Docker workflow below.
 
 ## Start locally
 
+**Upgrading an existing installation?** Keep your existing `.env`. If you used the old Compose default, set `COMPOSE_PROJECT_NAME=domesly` in that file before starting the stack so Docker reuses your existing database, credentials and audit volumes. Fresh installations use the new project name automatically.
+
 **Try the complete workflow.** You need Docker with Compose v2.20.2 or newer, a running Docker engine and Python 3.10+ for the optional host demo. The repository contains [docker-compose.yml](docker-compose.yml). Skip the clone and directory change if you are already in the checkout. The first build downloads pinned images and packages.
 
 ```sh
-git clone https://github.com/22f3001505/Domesly.git
-cd Domesly
+git clone https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly.git
+cd Dual-Interface-Agentic-Service-API-MCP-Domesly
 cp .env.example .env
 docker compose up --build -d --wait
 docker compose ps
@@ -110,7 +112,7 @@ To stop the regular stack, run `docker compose down`. Named volumes retain crede
 
 ## Scope
 
-The local and hosted assessment environments each use a closed four-person directory. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Peak duration is eight hours, minimum five minutes. Cancellation is terminal. Domesly has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
+The local and hosted assessment environments each use a closed four-person directory. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Peak duration is eight hours, minimum five minutes. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
 
 ## Engineering notes
 
@@ -124,5 +126,5 @@ The local and hosted assessment environments each use a closed four-person direc
 - [1.4.2 verification and migration](docs/REVIEW_1_4_2.md)
 - [1.4.1 verification and regressions](docs/REVIEW_1_4_1.md)
 - [1.4.0 test report](docs/TEST_REPORT.md)
-- [Domesly 1.4 changes and upgrade notes](docs/RELEASE_1_4.md)
+- [Version 1.4 changes and upgrade notes](docs/RELEASE_1_4.md)
 - [Status and submission checklist](PROJECT_STATUS.md)

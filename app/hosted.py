@@ -12,16 +12,22 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
 
-from app import __version__, api, mcp_server
+from app import PROJECT_TITLE, __version__, api, mcp_server
 from app.agent import main as agent
 from app.agent import memory
 from app.agent.client import local_mcp
 
-_HOST_KEYS = ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL", "DOMESLY_PUBLIC_HOST")
+_HOST_KEYS = ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL")
 
 
 def _trusted(host: str) -> bool:
     configured = {value.lower() for key in _HOST_KEYS if (value := os.getenv(key))}
+    # Keep only explicitly configured aliases while the public name changes.
+    configured.update(
+        alias.strip().lower()
+        for alias in os.getenv("DOMESLY_PUBLIC_HOST", "").split(",")
+        if alias.strip()
+    )
     if not os.getenv("VERCEL") and not configured:
         return bool(re.fullmatch(r"(?:localhost|127\.0\.0\.1)(?::\d{1,5})?", host))
     return host.removesuffix(":443") in configured
@@ -59,7 +65,7 @@ async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
     if path == "/" and scope["method"] in {"HEAD", "GET"}:
         await JSONResponse(
             {
-                "service": "Domesly",
+                "service": PROJECT_TITLE,
                 "version": __version__,
                 "api": "/api/v1",
                 "api_docs": "/docs",

@@ -14,6 +14,7 @@ from app.agent import memory
 from app.agent.client import RemoteTools, local_mcp
 from app.agent.turn import Action
 
+TITLE = "Dual Interface Agentic Service (API & MCP, (Domesly))"
 URL = "https://service.example"
 
 
@@ -22,7 +23,7 @@ async def http(monkeypatch):
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "service.example")
     monkeypatch.setenv("VERCEL_URL", "preview.example")
-    monkeypatch.setenv("DOMESLY_PUBLIC_HOST", "custom.example")
+    monkeypatch.setenv("DOMESLY_PUBLIC_HOST", "custom.example, previous.example")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=hosted.app), base_url=URL) as c:
         yield c
 
@@ -31,12 +32,15 @@ async def test_public_links_and_probes(http, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "demo")
     monkeypatch.setattr(db, "ready", AsyncMock(return_value=True))
     info = (await http.get("/")).raise_for_status().json()
+    assert info["service"] == TITLE
     assert info["mcp"] == "/mcp"
     for url in info["readiness"]:
         assert (await http.get(url)).json() == {"status": "ready"}
         assert (await http.get(url + "/")).json() == {"status": "ready"}
     assert "/agent/openapi.json" in (await http.get(info["agent_docs"])).text
     schema = (await http.get("/agent/openapi.json")).json()
+    assert schema["info"]["title"] == TITLE
+    assert (await http.get("/openapi.json")).json()["info"]["title"] == TITLE
     assert {"url": "/agent"} in schema["servers"]
     assert "/api/v1/conversations" in schema["paths"]
     assert "/api/v1/appointments" in (await http.get("/openapi.json")).json()["paths"]
@@ -46,7 +50,7 @@ async def test_public_links_and_probes(http, monkeypatch):
 
 
 async def test_public_authority_checked_before_rewriting(http):
-    for host in ("custom.example", "preview.example", "service.example:443"):
+    for host in ("custom.example", "previous.example", "preview.example", "service.example:443"):
         assert (await http.get("/", headers={"Host": host})).status_code == 200
     for host in ("other.example", "localhost", "mcp:8080", "service.example:8001"):
         response = await http.get(
@@ -84,7 +88,7 @@ async def test_hosted_mcp_agent_and_external_sdk_use_same_authenticated_server(h
             streamable_http_client(f"{URL}/mcp", http_client=http) as (read, write, _),
             ClientSession(read, write) as session,
         ):
-            await session.initialize()
+            assert (await session.initialize()).serverInfo.name == TITLE
             assert {
                 tool.name for tool in (await session.list_tools()).tools
             } == schemas.INPUTS.keys()

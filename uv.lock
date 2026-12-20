@@ -330,7 +330,7 @@ wheels = [
 ]
 
 [[package]]
-name = "domesly"
+name = "dual-interface-agentic-service-api-mcp-domesly"
 version = "1.4.4"
 source = { virtual = "." }
 dependencies = [

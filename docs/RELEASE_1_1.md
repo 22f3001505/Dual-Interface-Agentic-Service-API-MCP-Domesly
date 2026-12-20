@@ -1,6 +1,6 @@
-# Domesly 1.1 assessment changes
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.1 assessment changes
 
-This release follows the 93/100 review of Domesly 1.0.0.
+This release follows the 93/100 review of version 1.0.0.
 
 | Review finding | Change and verification |
 |---|---|

@@ -1,4 +1,4 @@
-# Domesly architecture
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — Architecture
 
 ## Process boundaries
 

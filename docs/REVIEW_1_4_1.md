@@ -1,4 +1,4 @@
-# Domesly 1.4.1 candidate review
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.1 candidate review
 
 The final application and test files match local commit `7047b3d`. The comparison uses `v1.4.0` at `a373835`. All results below come from local runs on ARM64 macOS with Docker Desktop. No hosted CI run was verified.
 

@@ -1,4 +1,4 @@
-# Domesly demonstration guide
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — Demonstration guide
 
 ## Run the local stack
 

@@ -9,6 +9,8 @@ FROM dependencies AS measured-dependencies
 RUN --mount=type=cache,target=/root/.cache/uv UV_LINK_MODE=copy uv sync --locked --no-dev --group measurement --no-install-project
 
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS runtime
+LABEL org.opencontainers.image.title="Dual Interface Agentic Service (API & MCP, (Domesly))" \
+    org.opencontainers.image.source="https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly"
 WORKDIR /srv
 ENV PATH=/srv/.venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 COPY --from=dependencies /srv/.venv .venv

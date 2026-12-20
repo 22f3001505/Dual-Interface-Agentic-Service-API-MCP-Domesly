@@ -1,4 +1,4 @@
-# Domesly 1.4.4 engineering review
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.4.4 engineering review
 
 This review covers the [local assessment](REQUIREMENTS_MATRIX.md) at implementation commit `1f838e9`. It compares the code with `5f2bc6a`, using disposable Docker Compose projects and synthetic calendars on one ARM64 Mac. The normal development stack was left running.
 
@@ -83,6 +83,8 @@ On `a9154ff`, the [history benchmark](../scripts/history_check.py) seeded 100,00
 - **Operations.** The audit queue is finite and shares the host failure domain. Admission timeouts return 503. Other PostgreSQL admission failures temporarily leave each process enforcing its own local limit. Hosted CI, multi-host failover, encrypted public ingress and longer saturation tests remain unverified.
 
 ## Upgrade
+
+Keep your original Compose project name in `.env` before running any commands. If the installation used the previous default, set `COMPOSE_PROJECT_NAME=domesly`. This lets Docker find the existing volumes after the repository rename.
 
 Version 1.4.4 expects schema `0007`. Back up the database and preserve the database, credential and audit volumes. Pick a quiet window, let active messages finish, then run the following from the new checkout.
 

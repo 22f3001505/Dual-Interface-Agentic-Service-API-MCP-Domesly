@@ -1,12 +1,12 @@
 # Testing the Vercel deployment
 
-The [public service index](https://domesly.vercel.app/) lists the paths, release and readiness probes. Use only synthetic data. The public installation uses the deterministic demo planner. See the [agent guide](AGENT.md) for accepted phrases and the separate live-model option.
+The [public service index](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/) lists the paths, release and readiness probes. Use only synthetic data. The public installation uses the deterministic demo planner. See the [agent guide](AGENT.md) for accepted phrases and the separate live-model option.
 
 | Interface | Public address | Test |
 |---|---|---|
-| REST | [Swagger UI](https://domesly.vercel.app/docs) · [OpenAPI](https://domesly.vercel.app/openapi.json) | [REST readiness](https://domesly.vercel.app/health/ready) |
-| MCP | [Streamable HTTP](https://domesly.vercel.app/mcp) | [MCP readiness](https://domesly.vercel.app/mcp/health/ready) |
-| Agent | [Swagger UI](https://domesly.vercel.app/agent/docs) · [OpenAPI](https://domesly.vercel.app/agent/openapi.json) | [Agent readiness](https://domesly.vercel.app/agent/health/ready) |
+| REST | [Swagger UI](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs) · [OpenAPI](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/openapi.json) | [REST readiness](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/health/ready) |
+| MCP | [Streamable HTTP](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) | [MCP readiness](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp/health/ready) |
+| Agent | [Swagger UI](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) · [OpenAPI](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/openapi.json) | [Agent readiness](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/health/ready) |
 
 ## For reviewers
 
@@ -16,7 +16,7 @@ Once you have the token, run these commands in a Bash shell inside the checkout.
 
 ```bash
 uv sync --locked
-BASE=https://domesly.vercel.app
+BASE=https://dual-interface-agentic-service-api-mcp-domesly.vercel.app
 curl -fsS "$BASE/health/ready"
 curl -fsS "$BASE/mcp/health/ready"
 curl -fsS "$BASE/agent/health/ready"
@@ -43,7 +43,7 @@ DOMESLY_SECRETS="$PWD/.domesly/production" uv run --frozen python -m scripts.boo
 To test without displaying the token, use this command on the operator machine.
 
 ```sh
-BASE=https://domesly.vercel.app
+BASE=https://dual-interface-agentic-service-api-mcp-domesly.vercel.app
 DOMESLY_TOKEN="$(DOMESLY_SECRETS="$PWD/.domesly/production" uv run --frozen python -m scripts.bootstrap token Alice)" \
   uv run --frozen python -m scripts.evaluate \
   --api-url "$BASE" --mcp-url "$BASE" --agent-url "$BASE/agent"
@@ -81,7 +81,7 @@ for role in reader writer agent; do
 done
 ```
 
-5. Run `vercel deploy --prod` from the reviewed checkout. For a custom alias set `DOMESLY_PUBLIC_HOST` to its exact hostname. Verify all three probes and run the evaluator with the new base URL. The submitted deployment was published through the Vercel CLI. GitHub Actions runs verification on pushes and pull requests. It does not publish to Vercel.
+5. Run `vercel deploy --prod` from the reviewed checkout. For a custom alias set `DOMESLY_PUBLIC_HOST` to its exact hostname. Separate multiple hostnames with commas. Verify all three probes and run the evaluator with the new base URL. The submitted deployment was published through the Vercel CLI. GitHub Actions runs verification on pushes and pull requests. It does not publish to Vercel.
 
 ## Deployment boundaries
 

@@ -12,14 +12,14 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.routing import Route
 
-from app import __version__, audit_queue, scheduling, schemas
+from app import PROJECT_TITLE, __version__, audit_queue, scheduling, schemas
 from app.web import make_app
 
 # SDK warnings may interpolate untrusted tool names and Origin values.
 logging.getLogger("mcp.server").setLevel(logging.ERROR)
 logger = logging.getLogger(__name__)
 server = Server[dict[str, Any], Request](
-    "Domesly",
+    PROJECT_TITLE,
     version=__version__,
     instructions=(
         "Use timezone-aware ISO timestamps and an IANA timezone. For mutations, send a fresh "
