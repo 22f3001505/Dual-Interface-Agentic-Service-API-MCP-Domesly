@@ -30,7 +30,7 @@ unset DOMESLY_TOKEN
 
 A successful run reports MCP discovery, a missing-record error, a new booking, replay, rejection of a changed payload, agent confirmation and two committed history entries. It leaves a cancelled synthetic appointment and its conversation for inspection. When a probe returns 503 after inactivity, wait a few seconds and check readiness again. For an interrupted write, look up the printed operation UUID using `GET /api/v1/operations/{operation_id}` before starting another evaluation.
 
-You can also run the whole evaluation offline from the [Docker setup](../README.md) using the locally issued token, without access to the hosted account.
+You can also run the whole evaluation locally from the [Docker setup](../README.md) using the locally issued token, without access to the hosted account.
 
 ## For the deployment operator
 

@@ -1,6 +1,6 @@
 # Domesly 1.4.4 candidate
 
-Domesly provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. The database remains private to Compose.
+Domesly provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. Compose keeps its PostgreSQL server on the private network. The hosted service uses Neon over verified TLS.
 
 ## Submission
 
@@ -11,7 +11,11 @@ Domesly provides 13 scheduling operations through REST and MCP, plus an agent th
 
 The authenticated HTTPS evaluation discovered 13 tools, checked missing-resource and retry errors, verified a replay across interfaces, inspected a booking through the agent and confirmed cancellation. PostgreSQL-backed history showed the two expected changes. All readiness probes returned HTTP 200. Unauthenticated requests to protected resources returned 401.
 
-## Local validation
+## Submission verification
+
+[GitHub Actions on `70bb5a4`](https://github.com/22f3001505/Domesly/actions/runs/50639350290) passed **597 tests** with **96.92% application statement coverage**, including the hosted adapter tests. The evaluator ran against a disposable Compose stack in CI and separately against Vercel. A read-only connection to Neon independently confirmed a cancelled appointment at version 2 and exactly one committed event for each change. The public deployment uses the same application files as this commit.
+
+## Earlier local validation
 
 The source at `1f838e9` passed 578 tests, with 96.93% application statement coverage. Both live-model scenarios passed at that revision. The [1.4.4 review](docs/REVIEW_1_4_4.md) records the test results, replica workload, live provider trials, upgrade checks and remaining limitations. See [1.4.3](docs/REVIEW_1_4_3.md) for the previous measurements.
 

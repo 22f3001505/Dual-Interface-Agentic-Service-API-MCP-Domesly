@@ -24,7 +24,8 @@ def test_hosted_database_uses_only_requested_role_and_verifies_tls(monkeypatch, 
     monkeypatch.setenv("DATABASE_URL", "postgres://owner@unused/other")
     url = db.database_url(role)
     assert (url.host, url.database, url.username) == (HOST, "domesly", role)
-    assert url.password == "private:password#" and "private" not in str(url)
+    assert url.password == "private:password#"
+    assert f"://{role}:***@{HOST}/" in str(url)
     assert url.query == {"sslmode": "verify-full", "sslrootcert": certifi.where()}
     monkeypatch.delenv("DOMESLY_MIGRATION_USER", raising=False)
     with pytest.raises(KeyError):
