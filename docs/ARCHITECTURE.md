@@ -28,7 +28,7 @@ flowchart TB
 
 ## Persistent model
 
-See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py) and [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
+See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py), [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py) and [appointment history](../migrations/versions/0005_appointment_history.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
 
 ```mermaid
 erDiagram
@@ -106,7 +106,7 @@ erDiagram
     }
 ```
 
-A turn stores one user message and its reply. `state` stores focused meeting ID, clarification or pending proposal. Trace steps belong to the turn. Operational audit rows use separate IDs and survive expiry of agent memory. The scheduler keeps the committed snapshot for every successful mutation under `(actor_id, operation_id)`.
+A turn stores one user message and its reply. `state` stores the selected meeting ID, its observed version when available, and a clarification or pending proposal. A later edit checks that version against the current meeting. The [agent contracts](../app/agent/contracts.py) verify tool inputs and results for both ordinary calls and recovery. Trace steps belong to the turn. Operational audit rows use separate IDs and survive expiry of agent memory. The scheduler keeps the committed snapshot for every successful mutation under `(actor_id, operation_id)`.
 
 ## Booking through the agent
 

@@ -15,7 +15,7 @@ The demo uses synthetic accounts. It books Alice and Rahul for tomorrow at 10 AM
 
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
-The [1.4.1 review](docs/REVIEW_1_4_1.md) covers the latest fixes, measurements and limits. The [engineering review](docs/SCORECARD.md) discusses design tradeoffs.
+The [1.4.2 review](docs/REVIEW_1_4_2.md) covers the latest fixes, measurements and limits. For an existing installation, see [upgrading from 1.4.1](docs/REVIEW_1_4_2.md#upgrade). The [engineering review](docs/SCORECARD.md) discusses design tradeoffs.
 
 ## Connect
 
@@ -77,6 +77,8 @@ scripts/check.sh
 
 ### Measure release performance
 
+Run `scripts/check.sh --benchmark-history` to time a single appointment with one committed change and 100,000 prior reads. This creates a temporary stack, verifies every response and removes its own database when finished.
+
 Run `scripts/check.sh --benchmark` or `make benchmark` for a 180-second test in fresh containers without coverage tracing. It seeds 10,000 four-person appointments and compares first, deep-offset, cursor, overlap and MCP pages. Every two seconds, four pairs of organizers race to book shared guests while two people independently list their populated calendars and ask who is attending. The harness checks actual HTTP results against PostgreSQL audit and turn counts. It reports latency, throughput, concurrency, quota waits, CPU and memory. Missing Docker samples are reported as unavailable.
 
 For a short check use `DOMESLY_LOAD_SECONDS=30 DOMESLY_LOAD_LANES=2 scripts/check.sh --benchmark`. Choose 1–5 simultaneous contested bookings. `DOMESLY_LOAD_INTERVAL_MS=0` runs consecutive batches within the per-actor rolling quotas. The [live-model benchmark](docs/AGENT.md#verify-with-ollama) is opt-in. The normal `scripts/check.sh` run includes tests and coverage tracing, so use the separate benchmark for release timings.
@@ -93,6 +95,7 @@ This is a local assessment deployment for a closed four-person directory. Option
 - [Design decisions and trade-offs](docs/DECISIONS.md)
 - [Security controls and residual risks](docs/SECURITY.md)
 - [Requirements and verification evidence](docs/REQUIREMENTS_MATRIX.md)
+- [1.4.2 verification and migration](docs/REVIEW_1_4_2.md)
 - [1.4.1 verification and regressions](docs/REVIEW_1_4_1.md)
 - [1.4.0 test report](docs/TEST_REPORT.md)
 - [Domesly 1.4 changes and upgrade notes](docs/RELEASE_1_4.md)

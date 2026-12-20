@@ -77,3 +77,15 @@ A cursor represents an ordered position in `(start_at, id)`. Every request reche
 ## 16 · Recheck deadlines after database waits
 
 An upcoming meeting can begin while a request waits for a participant lock, an index entry or its audit write. Recheck the old and proposed starts after the final awaited statement and before leaving the transaction. A late rejection rolls back the mutation, operation snapshot and success audit together. A verified replay of a previous commit returns its original snapshot even after the start. The check cannot guarantee the physical time of the final commit or response delivery.
+
+## 17 · Keep the version that the user saw
+
+A clock-only change uses the selected meeting's local date. A second client can change that date between the list and the edit. Preserve the version from a full meeting, unique calendar entry or committed result. The runtime compares it before an automatic edit. The scheduler checks the precondition again inside its transaction. Roster and history reads can preserve the version of the same meeting but cannot silently refresh it. A direct change from an ID-only selection needs a preview. An incomplete move from an ID-only selection shows the current meeting with the clarification.
+
+## 18 · Separate committed changes from access traffic in the history index
+
+The appointment history query requests the newest committed changes and excludes operational events. An index on appointment and version alone requires filtering reads of the same version. Revision 0005 inserts status into the index before version. This lets the bound query seek directly to the committed range and scan it backwards. The extra indexed column adds write and storage cost. The migration replaces the old index and can block writes during the build.
+
+## 19 · Bound live readiness traffic
+
+Concurrent readiness probes can share one model catalog request and reuse a successful match for 60 seconds per agent process. A changed model, credential, endpoint or inference setting invalidates the previous result. A failure is eligible for retry on the next probe. An outage immediately after success may take up to a minute to become visible on the readiness endpoint. The separate live smoke measures actual inference.
