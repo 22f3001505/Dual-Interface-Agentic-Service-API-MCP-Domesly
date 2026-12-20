@@ -5,7 +5,7 @@ import sys
 from datetime import timedelta
 from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 
 from app import db
 from app.agent import memory
@@ -47,6 +47,30 @@ async def exercise(cid):
         else:
             raise AssertionError("Stale worker retained write access")
     await recovered.lease.finish("unknown", {}, "unknown", duration_ms=1, recovered=True)
+
+    # Simulate a preview planned 45s earlier. A replay keeps the saved expiry.
+    preview_args = (actor, cid, uuid4(), "Cancel it", uuid4(), uuid4())
+    preview = await memory.reserve(*preview_args)
+    async with db.transaction("agent", actor) as conn:
+        before = await conn.scalar(select(func.clock_timestamp()))
+    proposal = {
+        "name": "cancel_appointment",
+        "arguments": {"appointment_id": target, "expected_version": 1},
+        "expires": before.timestamp() + 255,
+    }
+    reply = await preview.finish("Confirm?", {"pending_action": proposal}, duration_ms=45000)
+
+    async def expiry():
+        async with db.transaction("agent", actor) as conn:
+            state = await conn.scalar(
+                select(memory.conversations.c.state).where(memory.conversations.c.id == cid)
+            )
+            return state["pending_action"]["expires"]
+
+    deadline = await expiry()
+    assert deadline >= before.timestamp() + 300
+    assert await memory.reserve(*preview_args) == reply
+    assert await expiry() == deadline
     async with db.transaction("agent", actor) as conn:
         await conn.execute(
             update(memory.conversations)

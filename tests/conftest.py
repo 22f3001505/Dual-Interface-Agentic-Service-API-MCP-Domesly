@@ -43,5 +43,11 @@ def other_headers() -> dict[str, str]:
 
 
 @pytest.fixture(scope="session")
+def organizer_headers() -> dict[str, str]:
+    # Keep cross-interface edits independent of Alice's demo traffic.
+    return token("Rahul")
+
+
+@pytest.fixture(scope="session")
 def user_ids() -> dict[str, str]:
     return {name: str(uid) for name, uid in USERS.items()}

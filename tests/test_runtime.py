@@ -39,7 +39,7 @@ MEETING = {
     ],
 }
 PERSONAL = {**MEETING, "members": MEETING["members"][:1]}
-REFERENCE = {"last_appointment_id": MEETING["id"]}
+REFERENCE = {"last_appointment_id": MEETING["id"], "last_appointment_version": MEETING["version"]}
 BOOK = "Book a meeting tomorrow at 10 AM."
 CATALOG = {
     name: Tool(name=name, inputSchema=model.model_json_schema()) for name, model in INPUTS.items()
@@ -451,7 +451,7 @@ async def test_model_stop_renders_observation_without_trusting_model_text(monkey
     ]
     monkeypatch.setattr(httpx.AsyncClient, "send", AsyncMock(side_effect=responses))
     client = Stub(ok(MEETING))
-    reply = await client.agent(LiveProvider()).execute(turn("Show that meeting.", REFERENCE))
+    reply = await client.agent(LiveProvider()).execute(turn("Look up my agenda.", REFERENCE))
     assert reply.startswith("Meeting (scheduled)") and "Rahul" in reply
     assert "cancelled" not in reply
     assert [call.name for call in client.calls] == ["get_appointment"]
@@ -685,7 +685,7 @@ async def test_move_clarification_rechecks_original_target(prompt, reply, topic)
         "reschedule_appointment",
     ]
     assert client.calls[-1].arguments["expected_version"] == MEETING["version"]
-    assert followup.state == REFERENCE
+    assert followup.state == {**REFERENCE, "last_appointment_version": moved["version"]}
 
 
 @pytest.mark.parametrize("reply", ["11 AM", "AM"])
@@ -1317,3 +1317,92 @@ async def test_unclear_correction_never_drops_a_participant(names, reply):
     }
     assert await client.agent().execute(turn(reply, state)) == QUESTIONS["intent"]
     assert not client.calls
+
+
+@pytest.mark.parametrize(
+    "message,tool",
+    [
+        ("Show it", "get_appointment"),
+        ("Show the appointment", "get_appointment"),
+        (f"Show meeting {MEETING['id']}", "get_appointment"),
+        ("Show its history", "appointment_history"),
+        (f"Show the history of {MEETING['id']}", "appointment_history"),
+    ],
+)
+async def test_detail_reads_cannot_propose_a_cancellation(message, tool):
+    ref = {"appointment_id": MEETING["id"]}
+    planner = Script(Action("cancel_appointment", ref))
+    client = Stub(ok(MEETING if tool == "get_appointment" else {"events": []}))
+    request = turn(message, REFERENCE)
+    reply = await client.agent(planner).execute(request)
+    assert MEETING["id"] in reply
+    assert "pending_action" not in request.state
+    assert set(planner.choose.await_args.args[1]) == {tool}
+    assert client.calls == [Action(tool, ref)]
+    planner.choose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("message", ["Show it", "Meeting details", "Show history"])
+async def test_no_selected_meeting_requires_clarification_before_detail_read(message):
+    client = Stub()
+    planner = Script()
+    assert await client.agent(planner).execute(turn(message)) == QUESTIONS["appointment"]
+    planner.choose.assert_not_awaited()
+    client.call.assert_not_awaited()
+
+
+async def test_legacy_selection_needs_review_before_an_automatic_edit():
+    legacy = {"last_appointment_id": MEETING["id"]}
+    client = Stub(ok(MEETING))
+    request = turn("Move it to 11 AM", legacy)
+    assert "Reply yes or no" in await client.agent().execute(request)
+    assert request.state["pending_action"]["arguments"]["expected_version"] == 4
+    assert [call.name for call in client.calls] == ["get_appointment"]
+
+
+async def test_legacy_selection_shows_current_meeting_before_clock_clarification():
+    legacy = {"last_appointment_id": MEETING["id"]}
+    client = Stub(ok(MEETING))
+    request = turn("Move it tomorrow", legacy)
+    reply = await client.agent().execute(request)
+    assert MEETING["id"] in reply and "10:00 AM" in reply and QUESTIONS["date_time"] in reply
+    assert request.state["move_draft"]["version"] == MEETING["version"]
+
+
+async def test_explicit_refresh_updates_version_and_roster_only_preserves_it():
+    updated = {**MEETING, "version": 6}
+    client = Stub(ok(updated), ok({"members": updated["members"]}), ok(updated), error("conflict"))
+    refresh = turn("Show it", REFERENCE)
+    await client.agent().execute(refresh)
+    assert refresh.state["last_appointment_version"] == 6
+    roster = turn("Who is attending?", refresh.state)
+    await client.agent().execute(roster)
+    assert roster.state == refresh.state
+    await client.agent().execute(turn("Move it to 11 AM", roster.state))
+    assert client.calls[-1].arguments["expected_version"] == 6
+
+
+@pytest.mark.parametrize(
+    "message,available,expect_preview",
+    [
+        ("Book a meeting with Rahul tomorrow at 10 AM", True, True),
+        ("Book a meeting with Rahul tomorrow at 10 AM", False, False),
+        ("Is Rahul available tomorrow at 10 AM?", True, False),
+        ("Could you check in with Rahul about tomorrow?", True, False),
+    ],
+)
+async def test_model_stops_after_availability_without_issuing_a_write(
+    message, available, expect_preview
+):
+    window = {key: MEETING[key] for key in ("start_at", "end_at", "timezone")}
+    planner = Script(
+        Action("find_users", {"query": "Rahul"}),
+        Action("check_availability", {**window, "member_ids": [RAHUL["id"]]}),
+        Action("answer"),
+    )
+    request = turn(message)
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": available}))
+    reply = await client.agent(planner).execute(request)
+    assert ("yes or no" in reply) == expect_preview
+    assert ("pending_action" in request.state) == expect_preview
+    assert [c.name for c in client.calls] == ["find_users", "check_availability"]

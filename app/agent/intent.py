@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from app.agent.focus import clear_focus, select_focus
 from app.agent.providers import Action, Data, Turn, name_key
 from app.identity import USERS
 
@@ -241,6 +242,41 @@ def member_request(turn: Turn) -> re.Match[str] | None:
     return MEMBER.fullmatch(command_text(turn.message).lower())
 
 
+def inspection_request(turn: Turn) -> Action | None:
+    """Bind a direct details or history read to the requested meeting."""
+    text = command_text(turn.message).lower()
+    explicit = re.fullmatch(
+        r"show (?:(?P<history>(?:the )?history (?:of|for)) )?"
+        r"(?:(?:meeting|appointment) )?(?P<id>[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})",
+        text,
+    )
+    if explicit:
+        target = explicit["id"]
+        history = bool(explicit["history"])
+    else:
+        history = text in {
+            "show history",
+            "show its history",
+            "show the history",
+            "meeting history",
+        }
+        if not history and text not in {
+            "show it",
+            "show that meeting",
+            "show the meeting",
+            "meeting details",
+            "show that appointment",
+            "show the appointment",
+            "appointment details",
+        }:
+            return None
+        target = turn.state.get("last_appointment_id")
+    if not target:
+        return clarify("appointment")
+    tool = "appointment_history" if history else "get_appointment"
+    return Action(tool, {"appointment_id": target})
+
+
 def cancel_request(turn: Turn) -> bool:
     return bool(
         re.fullmatch(
@@ -283,7 +319,7 @@ def resume_member(turn: Turn) -> None:
     if draft["expires"] <= turn.now.timestamp() or draft["id"] != turn.state.get(
         "last_appointment_id"
     ):
-        turn.state.pop("last_appointment_id", None)
+        clear_focus(turn.state)
         return
     # The original message stays in private history. Only the planning input is
     # expanded. A bare name never authorizes a write, even in demo mode.
@@ -316,72 +352,83 @@ def grounded_users(turn: Turn, slot: SlotRequest | None) -> bool:
 
 
 def move_request(turn: Turn) -> re.Match[str] | None:
-    return MOVE.fullmatch(command_text(turn.message).lower())
+    """Merge a bare time or a repeated move command with the open clarification."""
+    text = command_text(turn.message).lower()
+    move = MOVE.fullmatch(text)
+    draft = turn.state.get("move_draft")
+    if not draft:
+        return move
+    waiting_for_period = turn.state.get("clarification") == "clock_period"
+    if not move:
+        if waiting_for_period and draft["hour"] and text in {"am", "pm"}:
+            text = draft["hour"] + " " + text
+        move = MOVE.fullmatch("move it to " + text)
+        if not move:
+            return None
+
+    # A new explicit date supersedes the draft. Leave an implicit day out of
+    # the command so _window uses the meeting's timezone for clock-only moves.
+    day = move["day"] or move["date_only"]
+    if not day and draft.get("explicit_day"):
+        day = draft["day"]
+    clock = move.string[move.start("hour") :] if move["hour"] else None
+    if not clock and waiting_for_period:
+        clock = draft["hour"]
+    return MOVE.fullmatch(" ".join(part for part in ("move it", day, clock) if part))
 
 
 def remember_move(turn: Turn, move: re.Match[str], result: Data) -> None:
     zone = ZoneInfo(result["timezone"])
     value = move["day"] or move["date_only"]
+    original_day = datetime.fromisoformat(result["start_at"]).astimezone(zone).date()
+    explicit_day: bool | None = bool(value)
     try:
-        day = (
-            _day(value, turn.now.date())
-            if value
-            else datetime.fromisoformat(result["start_at"]).astimezone(zone).date()
-        )
+        day = _day(value, turn.now.date()) if value else original_day
     except ValueError:
-        return
+        # A malformed date requires a full replacement before accepting a clock.
+        day, explicit_day = original_day, None
+    draft = turn.state.get("move_draft")
+    expires = draft["expires"] if draft else turn.now.timestamp() + 300
     turn.clear_draft()
     turn.state["move_draft"] = {
         "id": result["id"],
         "version": result["version"],
         "day": day.isoformat(),
-        "explicit_day": bool(value),
+        "explicit_day": explicit_day,
         "hour": move["hour"],
-        "expires": turn.now.timestamp() + 300,
+        "expires": expires,
     }
 
 
 def plan_move(turn: Turn) -> Action | None:
     """Bind a short time clarification to the verified meeting and version."""
-    text = command_text(turn.message).lower()
     last, result = turn.observations[-1] if turn.observations else (Action(""), {})
+    move = move_request(turn)
+    if not move:
+        turn.state.pop("move_draft", None)
+        return None
     draft = turn.state.get("move_draft")
     if draft:
-        clock = text
         if (
-            draft["hour"]
-            and turn.state.get("clarification") == "clock_period"
-            and text in {"am", "pm"}
+            turn.now.timestamp() >= draft["expires"]
+            or turn.state.get("last_appointment_id", draft["id"]) != draft["id"]
+            or turn.state.get("last_appointment_version", draft["version"]) != draft["version"]
         ):
-            clock = draft["hour"] + " " + text
-        if re.fullmatch(WHEN, clock) or re.fullmatch(rf"(?:on )?(?:{DAY})", clock):
-            if turn.now.timestamp() > draft["expires"]:
-                return clarify("appointment")
-            if re.fullmatch(CLOCK, clock):
-                # A 1.4.0 draft cannot tell us which timezone the saved day belongs to.
-                if draft.get("explicit_day") is None:
-                    return clarify("date_time")
-                if draft["explicit_day"]:
-                    clock = draft["day"] + " " + clock
-            text = "move it to " + clock
-            turn.state["last_appointment_id"] = draft["id"]
-        else:
-            turn.state.pop("move_draft", None)
-            draft = None
-    move = MOVE.fullmatch(text)
-    if not move:
-        return None
+            return clarify("appointment")
+        # Legacy drafts also lack a reliable timezone for the saved date.
+        if draft.get("explicit_day") is None and not (move["day"] or move["date_only"]):
+            clear_focus(turn.state)
+            return clarify("date_time")
+        select_focus(turn.state, draft["id"], draft["version"])
     if not (appointment := turn.state.get("last_appointment_id")):
         return clarify("appointment")
     ref = {"appointment_id": appointment}
     if last.name != "get_appointment":
         return Action("get_appointment", ref)
-    turn.state.pop("move_draft", None)
-    if draft and result["version"] != draft["version"]:
+    if result["id"] != appointment or (draft and result["version"] != draft["version"]):
         return clarify("appointment")
     changed = _window(move, turn.now, result)
     if isinstance(changed, Action):
-        remember_move(turn, move, result)
         return changed
     return Action("reschedule_appointment", {**ref, **changed})
 

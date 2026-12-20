@@ -2,6 +2,7 @@
 
 from pydantic import Field, ValidationError
 
+from app.agent.focus import clear_focus
 from app.agent.intent import command_text
 from app.agent.providers import Action, Data, Turn
 from app.agent.replies import render
@@ -34,7 +35,7 @@ def take_calendar_page(turn: Turn) -> Action | str | None:
     if command_text(turn.message).casefold() not in {"next page", "show more"}:
         return None
     turn.clear_draft()
-    turn.state.pop("last_appointment_id", None)
+    clear_focus(turn.state)
     if saved is None:
         return "There’s no next page. Ask me to list your meetings again."
     return Action("list_appointments", saved)
@@ -48,7 +49,7 @@ def render_calendar_page(turn: Turn, action: Action, data: Data) -> str:
     cursor = data.get("next_cursor")
     if not cursor or not data["appointments"]:
         return text
-    turn.state.pop("last_appointment_id", None)
+    clear_focus(turn.state)
     args = {k: v for k, v in action.arguments.items() if k != "offset"}
     invalid = text + "\nI couldn’t verify the next page. Please list your meetings again."
     if cursor == args.get("cursor"):

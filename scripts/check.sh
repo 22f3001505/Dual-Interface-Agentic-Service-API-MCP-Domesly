@@ -16,7 +16,7 @@ fi
 export API_PORT=${TEST_API_PORT:-18000} MCP_PORT=${TEST_MCP_PORT:-18001} AGENT_PORT=${TEST_AGENT_PORT:-18002}
 export COMPOSE_PROJECT_NAME="domesly-check-$(python -c 'import uuid;print(uuid.uuid4().hex[:10])')"
 case "${1:-}" in
-    --benchmark|--benchmark-live)
+    --benchmark|--benchmark-live|--benchmark-history)
         # Keep coverage tracing and previous test records out of latency samples.
         export COMPOSE_FILE=compose.yaml
         export DOMESLY_LOAD_SECONDS=${DOMESLY_LOAD_SECONDS:-180}
@@ -30,7 +30,7 @@ case "${1:-}" in
         # Writable by the unprivileged container UID. Files contain only execution counts.
         chmod 0777 "$REPORTS"
         ;;
-    *) echo "Usage: scripts/check.sh [--benchmark|--benchmark-live]" >&2; exit 2 ;;
+    *) echo "Usage: scripts/check.sh [--benchmark|--benchmark-live|--benchmark-history]" >&2; exit 2 ;;
 esac
 cleanup() {
     status=$?
@@ -47,11 +47,19 @@ cleanup() {
 trap cleanup EXIT
 docker compose config --quiet
 docker compose up --build -d --wait --wait-timeout 120
+if [ "${1:-}" = "--benchmark-history" ]; then
+    python -m scripts.history_check
+    exit 0
+fi
 if [ -z "$WORK" ]; then
     python -m scripts.load_check
     exit 0
 fi
 coverage run -m pytest -q
+# Give the standalone demo its own per-process request budget. Keep all
+# PostgreSQL state and the same rate limits as the application.
+docker compose restart agent
+docker compose up -d --wait --wait-timeout 120
 python scripts/demo.py --restart
 python scripts/recovery.py
 if [ "${DOMESLY_LOAD_SECONDS:-0}" -gt 0 ]; then

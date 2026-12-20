@@ -115,6 +115,6 @@ audit_events = Table(
     Column("error_code", String(64)),
     Column("duration_ms", Integer, nullable=False),
     Column("changes", JSONB, nullable=False),
-    Index("events_by_appointment", "appointment_id", "version"),
+    Index("events_by_appointment_status", "appointment_id", "status", "version"),
     Index("events_by_trace", "correlation_id"),
 )

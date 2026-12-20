@@ -210,12 +210,13 @@ class Lease:
     step: int = 0
     write_possible: bool = False
 
-    async def _lock(self, conn: AsyncConnection) -> None:
+    async def _lock(self, conn: AsyncConnection) -> datetime:
         # An expired worker must never append steps after recovery or override
         # a reply. Recovery keeps the same turn ID but has a different deadline.
         c = conversations.c
-        owned = await conn.scalar(
-            select(c.id)
+        locked_at = await conn.scalar(
+            select(func.clock_timestamp())
+            .select_from(conversations)
             .where(
                 c.id == self.conversation_id,
                 c.active_turn == self.id,
@@ -224,8 +225,9 @@ class Lease:
             )
             .with_for_update()
         )
-        if not owned:
+        if not isinstance(locked_at, datetime):
             raise ConversationError("lease_lost")
+        return locked_at
 
     async def stage(self, action: Action) -> None:
         """Persist exact private intent before the MCP write leaves the process."""
@@ -302,7 +304,11 @@ class Lease:
                 terminal["operation_id"] = str(uuid5(self.id, "mutation"))
 
         async with transaction("agent", self.actor) as conn:
-            await self._lock(conn)
+            locked_at = await self._lock(conn)
+            # Start a new preview's five minutes when saving the reply. Time
+            # spent waiting for a model must not consume the approval window.
+            if saved.pending_action:
+                saved.pending_action.expires = locked_at.timestamp() + 300
             changed = await conn.scalar(
                 update(turns)
                 .where(turns.c.id == self.id, turns.c.status == "running")

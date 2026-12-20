@@ -1,6 +1,6 @@
 """Fixed, side-effect-free readiness probes. A successful connection alone is insufficient."""
 
-SCHEMA_VERSION = "0004"
+SCHEMA_VERSION = "0005"
 
 # PostgreSQL treats a comma-separated privilege list as ANY, so test each
 # required grant separately. Column-scoped UPDATE is intentional.

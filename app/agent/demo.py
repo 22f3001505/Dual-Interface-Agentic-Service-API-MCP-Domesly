@@ -1,7 +1,5 @@
 """Small, deliberately constrained offline planner for repeatable demos and tests."""
 
-import re
-
 from mcp.types import Tool
 
 from app.agent.intent import (
@@ -9,8 +7,8 @@ from app.agent.intent import (
     calendar_request,
     cancel_request,
     clarify,
-    command_text,
     guest_names,
+    inspection_request,
     member_request,
     missing_member,
     plan_move,
@@ -55,7 +53,6 @@ class DemoProvider:
             return move
         if booking := schedule_request(turn):
             return _booking(turn, booking, last, result)
-        text = command_text(turn.message).lower()
 
         appointment = turn.state.get("last_appointment_id")
         ref = {"appointment_id": appointment}
@@ -83,10 +80,8 @@ class DemoProvider:
             return Action("cancel_appointment", ref) if appointment else clarify("appointment")
         if roster_request(turn):
             return Action("list_meeting_members", ref) if appointment else clarify("appointment")
-        if show := re.fullmatch(r"show (?:meeting |appointment )?([a-f0-9-]{36})", text):
-            return Action("get_appointment", {"appointment_id": show[1]})
-        if text in {"show it", "show that meeting", "show the meeting", "meeting details"}:
-            return Action("get_appointment", ref) if appointment else clarify("appointment")
+        if lookup := inspection_request(turn):
+            return lookup
         if listing := calendar_request(turn):
             return listing
         if member:

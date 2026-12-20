@@ -5,10 +5,10 @@ from time import monotonic
 from uuid import UUID, uuid5
 
 from app.agent.client import RemoteTools, ToolUnavailable
+from app.agent.contracts import Rejected, verified
 from app.agent.memory import Recovery, unknown_reply
 from app.agent.providers import Action
 from app.agent.replies import render
-from app.agent.runtime import Rejected, verified
 
 
 async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> None:
@@ -36,7 +36,10 @@ async def reconcile(recovery: Recovery, token: str, correlation_id: UUID) -> Non
         else:
             await lease.finish(
                 render(mutation, snapshot),
-                {"last_appointment_id": snapshot["id"]},
+                {
+                    "last_appointment_id": snapshot["id"],
+                    "last_appointment_version": snapshot["version"],
+                },
                 duration_ms=round(1000 * (monotonic() - start)),
                 recovered=True,
             )

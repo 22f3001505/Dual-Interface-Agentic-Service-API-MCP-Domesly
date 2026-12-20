@@ -10,8 +10,9 @@ from pydantic import ValidationError
 
 from app.agent.calendar_pages import cap_calendar_page
 from app.agent.client import ToolUnavailable
+from app.agent.contracts import verified
 from app.agent.providers import QUESTIONS, Action, Turn
-from app.agent.runtime import Agent, verified
+from app.agent.runtime import Agent
 from app.agent.state import ConversationState
 from app.schemas import INPUTS, calendar_cursor
 

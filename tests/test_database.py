@@ -45,6 +45,22 @@ def test_migrated_database_and_limits():
     assert result.returncode == 0
 
 
+def test_history_index_can_seek_by_appointment_and_bound_status():
+    result = sql(
+        "admin",
+        """
+        SELECT indexdef FROM pg_indexes
+        WHERE schemaname = 'public' AND tablename = 'audit_events'
+          AND indexname IN ('events_by_appointment', 'events_by_appointment_status')
+        """,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (
+        "CREATE INDEX events_by_appointment_status ON public.audit_events "
+        "USING btree (appointment_id, status, version)"
+    )
+
+
 @pytest.mark.parametrize(
     "role,query,error",
     [

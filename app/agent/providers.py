@@ -1,6 +1,7 @@
 """Providers plan one step. Only the runtime can authorize, execute and report it."""
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import unicodedata
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from time import monotonic
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -21,6 +23,7 @@ MAX_PROVIDER_BYTES = 1_048_576
 # Two attempts fit inside the overall 60-second turn deadline. A local
 # model can spend over 15 seconds reading the prompt before decoding.
 MODEL_TIMEOUT = 25
+CATALOG_TTL_SECONDS = 60
 
 
 def is_approval(message: str, pending: Data | None) -> bool:
@@ -207,6 +210,7 @@ def _messages(turn: Turn, guests: tuple[str, ...] = ()) -> list[Data]:
         "Use only unique exact matches. Clarify missing or ambiguous matches. Never invent IDs. "
         "Use only the last verified meeting ID, an ID given in this user message, or a single "
         "unambiguous result of list_appointments. For a new booking, check availability first. "
+        "An ISO timestamp with an offset uses 24-hour time. Never ask AM or PM for it. "
         "The organizer is included automatically. Never put your own ID in member_ids. "
         "Copy all invited guest IDs into both check_availability and book_appointment. "
         "Default to 30 minutes and title Meeting. Use the supplied timezone unless specified. "
@@ -340,20 +344,68 @@ class LiveProvider:
             raise InvalidDecision from exc
 
 
-async def provider_ready() -> bool:
-    mode = os.getenv("LLM_PROVIDER", "demo")
-    if mode == "demo":
-        return True
-    if mode != "live":
+class _CatalogProbe:
+    """Share one in-flight catalog check and reuse only a verified model match."""
+
+    def __init__(self, signature: bytes, provider: LiveProvider) -> None:
+        self.signature = signature
+        self.waiters = 0
+        self.valid_until = 0.0
+        self.task = asyncio.create_task(self._check(provider))
+
+    async def _check(self, provider: LiveProvider) -> bool:
+        try:
+            async with asyncio.timeout(2), httpx.AsyncClient(trust_env=False) as client:
+                response = await _provider_json(client, f"{provider.base}/models", provider.key)
+            models = response.get("data")
+            if isinstance(models, list) and any(
+                isinstance(item, dict) and item.get("id") == provider.model for item in models
+            ):
+                self.valid_until = monotonic() + CATALOG_TTL_SECONDS
+                return True
+        except (InvalidDecision, TimeoutError, httpx.HTTPError, TypeError, ValueError):
+            pass
         return False
+
+    async def wait(self) -> bool:
+        self.waiters += 1
+        try:
+            return await asyncio.shield(self.task)
+        finally:
+            self.waiters -= 1
+            # A disconnected caller cannot cancel a check still needed by another probe.
+            if not self.waiters and not self.task.done():
+                self.task.cancel()
+                await asyncio.gather(self.task, return_exceptions=True)
+
+
+_catalog: _CatalogProbe | None = None
+
+
+async def provider_ready() -> bool:
+    global _catalog
+    mode = os.getenv("LLM_PROVIDER", "demo")
+    if mode != "live":
+        _catalog = None
+        return mode == "demo"
     provider = LiveProvider()
     try:
-        provider.settings()
-        async with asyncio.timeout(2), httpx.AsyncClient(trust_env=False) as client:
-            response = await _provider_json(client, f"{provider.base}/models", provider.key)
-            models = response["data"]
-            return isinstance(models, list) and any(
-                isinstance(item, dict) and item.get("id") == provider.model for item in models
-            )
-    except (InvalidDecision, TimeoutError, httpx.HTTPError, KeyError, TypeError, ValueError):
+        settings = provider.settings()
+    except InvalidDecision:
+        _catalog = None
         return False
+
+    # One slot per process. Avoid retaining the raw credential in the cache key.
+    config = json.dumps([provider.base, provider.model, provider.key, settings], sort_keys=True)
+    signature = hashlib.sha256(config.encode()).digest()
+    probe = _catalog
+    if (
+        probe is None
+        or probe.signature != signature
+        or probe.task.get_loop() is not asyncio.get_running_loop()
+        or probe.task.cancelling()
+        or (probe.task.done() and probe.valid_until <= monotonic())
+    ):
+        probe = _CatalogProbe(signature, provider)
+        _catalog = probe
+    return await probe.wait()

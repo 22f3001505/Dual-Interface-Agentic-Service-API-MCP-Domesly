@@ -52,6 +52,7 @@ class MemberDraft(Stored):
 
 class ConversationState(Stored):
     last_appointment_id: UUID | None = None
+    last_appointment_version: int | None = Field(default=None, ge=1, strict=True)
     pending_action: Proposal | None = None
     clarification: str | None = None
     booking_draft: str | None = Field(default=None, max_length=8192)
@@ -62,6 +63,8 @@ class ConversationState(Stored):
 
     @model_validator(mode="after")
     def single_draft(self) -> Self:
+        if self.last_appointment_version is not None and self.last_appointment_id is None:
+            raise ValueError("A version requires a selected appointment")
         choices = (
             self.pending_action,
             self.move_draft,
