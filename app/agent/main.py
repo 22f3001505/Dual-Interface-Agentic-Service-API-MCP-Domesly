@@ -1,7 +1,6 @@
 """Conversation API for the MCP-only scheduling agent."""
 
 import asyncio
-import os
 import time
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -15,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app import db
 from app.agent import memory, runtime
+from app.agent.client import mcp_endpoint
 from app.agent.providers import provider_ready
 from app.agent.recovery import reconcile
 from app.schemas import Schema, Timezone
@@ -23,11 +23,15 @@ from app.web import NoQuery, make_app, router
 
 async def mcp_ready() -> bool:
     try:
-        target = urlsplit(os.getenv("MCP_URL", "http://localhost:8001/mcp"))
+        endpoint, transport = mcp_endpoint()
+        target = urlsplit(endpoint)
         if target.scheme not in {"http", "https"} or not target.hostname or target.username:
             return False
         url = target._replace(path="/health/ready", query="", fragment="").geturl()
-        async with asyncio.timeout(2), httpx.AsyncClient(trust_env=False) as client:
+        async with (
+            asyncio.timeout(2),
+            httpx.AsyncClient(trust_env=False, transport=transport) as client,
+        ):
             async with client.stream("GET", url) as response:
                 return response.status_code == 200
     except (TimeoutError, httpx.HTTPError, ValueError):

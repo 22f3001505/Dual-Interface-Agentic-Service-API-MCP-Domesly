@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import time
 from collections import deque
 from functools import cache
@@ -33,7 +34,12 @@ BODY_LIMIT = 64 * 1024
 
 @cache
 def verification_key() -> Ed25519PublicKey:
-    key = load_pem_public_key((SECRETS / "public/verification.pem").read_bytes())
+    configured = os.getenv("DOMESLY_VERIFY_PEM")
+    key = load_pem_public_key(
+        configured.encode("ascii")
+        if configured
+        else (SECRETS / "public/verification.pem").read_bytes()
+    )
     if not isinstance(key, Ed25519PublicKey):
         raise ValueError("Expected an Ed25519 public key")
     return key
@@ -121,7 +127,7 @@ class Boundary:
             except (jwt.InvalidTokenError, ValueError, TypeError):
                 return await reject(401, "unauthorized", "A valid access token is required.")
             gate = self.admissions.setdefault(state.actor_id, asyncio.Lock())
-            async with asyncio.timeout(3), gate:
+            async with asyncio.timeout(2.5 + quota.admission_timeout()), gate:
                 admitted = await quota.admit(self.service, state.actor_id)
             local_quota = admitted is None
             # Shadow admissions so losing the shared counter does not grant a

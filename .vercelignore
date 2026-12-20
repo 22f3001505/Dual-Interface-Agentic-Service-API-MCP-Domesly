@@ -1,0 +1,16 @@
+.domesly
+.env*
+.venv
+.bootstrap*
+*.zip
+*.bundle
+*.log
+__pycache__
+.coverage*
+.mypy_cache
+.pytest_cache
+.ruff_cache
+tests
+migrations
+scripts
+docs

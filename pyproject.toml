@@ -5,6 +5,7 @@ description = "Transactional scheduling via REST, MCP and a conversational agent
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.16,<2",
+    "certifi>=2025.1.31",
     "fastapi>=0.120,<1",
     "httpx>=0.28,<1",
     "jsonschema>=4.24,<5",

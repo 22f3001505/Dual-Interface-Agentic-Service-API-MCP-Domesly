@@ -2,6 +2,8 @@
 
 Domesly runs on a trusted developer machine with a closed synthetic directory. The sensitive assets are user credentials, appointment contents, participant availability, private conversations, action histories and database integrity. Treat callers, model output and stored text as untrusted. The local Docker administrator and migration job are trusted.
 
+For the public Vercel deployment, see [hosted credentials and deployment boundaries](HOSTED.md#deployment-boundaries). The resource and volume limits below describe Compose unless stated otherwise.
+
 ## Controls and limits
 
 | Threat | Enforcement | Remaining exposure |

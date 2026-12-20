@@ -2,6 +2,14 @@
 
 Domesly schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 13 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
 
+## Live testing
+
+[REST API docs](https://domesly.vercel.app/docs) · [MCP endpoint](https://domesly.vercel.app/mcp) · [Agent API docs](https://domesly.vercel.app/agent/docs) · [Service index](https://domesly.vercel.app/) · [GitHub Actions](https://github.com/22f3001505/Domesly/actions/workflows/ci.yml)
+
+The Vercel deployment uses Neon PostgreSQL and the demo planner. Documentation and health checks are public. Business calls and the Streamable HTTP MCP endpoint require a one-hour bearer token. An unauthenticated browser request to `/mcp` returns 401. See [hosted evaluation and token instructions](docs/HOSTED.md) for the exact commands. For immediate testing with a locally generated token, use the Docker workflow below.
+
+## Start locally
+
 **Try the complete workflow.** You need Docker with Compose v2.20.2 or newer, a running Docker engine and Python 3.10+ for the optional host demo. The repository contains [docker-compose.yml](docker-compose.yml). Skip the clone and directory change if you are already in the checkout. The first build downloads pinned images and packages.
 
 ```sh
@@ -102,10 +110,11 @@ To stop the regular stack, run `docker compose down`. Named volumes retain crede
 
 ## Scope
 
-This is a local assessment deployment for a closed four-person directory. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Peak duration is eight hours, minimum five minutes. Cancellation is terminal. Domesly has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
+The local and hosted assessment environments each use a closed four-person directory. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Peak duration is eight hours, minimum five minutes. Cancellation is terminal. Domesly has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
 
 ## Engineering notes
 
+- [Public deployment and evaluator](docs/HOSTED.md)
 - [Architecture, schema and sequence diagrams](docs/ARCHITECTURE.md)
 - [Design decisions and trade-offs](docs/DECISIONS.md)
 - [Security controls and residual risks](docs/SECURITY.md)

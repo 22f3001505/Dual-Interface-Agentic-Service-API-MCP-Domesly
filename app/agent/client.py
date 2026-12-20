@@ -4,6 +4,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextvars import ContextVar
 from types import TracebackType
 from uuid import UUID
 
@@ -11,8 +12,20 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Tool
+from starlette.types import ASGIApp
 
 from app.agent.turn import Action, Data
+
+# A co-hosted request still goes through the SDK, authenticated HTTP
+# middleware and JSON-RPC transport. Compose uses its normal network URL.
+local_mcp: ContextVar[ASGIApp | None] = ContextVar("local_mcp", default=None)
+
+
+def mcp_endpoint() -> tuple[str, httpx.ASGITransport | None]:
+    hosted = local_mcp.get()
+    if hosted is not None:
+        return "http://mcp:8080/mcp", httpx.ASGITransport(app=hosted)
+    return os.getenv("MCP_URL", "http://localhost:8001/mcp"), None
 
 
 class ToolUnavailable(Exception):
@@ -21,7 +34,7 @@ class ToolUnavailable(Exception):
 
 class RemoteTools:
     def __init__(self, token: str, correlation_id: UUID, conversation_id: UUID) -> None:
-        self.url = os.getenv("MCP_URL", "http://localhost:8001/mcp")
+        self.url, self.http_transport = mcp_endpoint()
         self.headers = {
             "Authorization": f"Bearer {token}",
             "X-Correlation-ID": str(correlation_id),
@@ -49,7 +62,9 @@ class RemoteTools:
 
     async def _connect(self) -> ClientSession:
         http = await self._transport.enter_async_context(
-            httpx.AsyncClient(headers=self.headers, timeout=10, trust_env=False)
+            httpx.AsyncClient(
+                headers=self.headers, timeout=10, trust_env=False, transport=self.http_transport
+            )
         )
         read, write, _ = await self._transport.enter_async_context(
             streamable_http_client(self.url, http_client=http)

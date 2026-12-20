@@ -1,6 +1,7 @@
 """Admit requests with one bounded sliding window per actor and service."""
 
 import asyncio
+import os
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -30,11 +31,17 @@ def capacity(service: str) -> int:
     return 60 if service == "agent" else 600
 
 
+def admission_timeout() -> float:
+    # A hosted connection may need to wake suspended PostgreSQL compute.
+    # Keep the tighter deadline for the always-on Compose network.
+    return 5.0 if os.getenv("DOMESLY_NEON_HOST") else 0.5
+
+
 async def admit(service: str, actor: UUID) -> bool | None:
     """None delegates to the per-process emergency limit during database failures."""
     try:
         async with (
-            asyncio.timeout(0.5),
+            asyncio.timeout(admission_timeout()),
             db.transaction("agent" if service == "agent" else "writer", actor) as conn,
         ):
             result = await conn.exec_driver_sql(

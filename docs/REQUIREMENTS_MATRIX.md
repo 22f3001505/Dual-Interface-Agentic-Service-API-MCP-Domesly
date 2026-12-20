@@ -20,6 +20,10 @@ Additional 1.3 checks cover [duplicate fields and readiness deadlines](../tests/
 
 The automated provider contract test substitutes model responses and exercises real MCP, authentication and PostgreSQL. The separate smoke uses a real local Ollama model through the live adapter. The [1.4.1 report](REVIEW_1_4_1.md) covers queued writes, guest corrections and turn deadlines. The [1.4.2 report](REVIEW_1_4_2.md) covers [cross-interface edits](../tests/test_focus_version.py), [date clarifications](../tests/test_move_resume.py), [catalog probes](../tests/test_catalog_readiness.py) and [history performance](../scripts/history_check.py).
 
+## Public evaluation
+
+[Reviewer instructions](HOSTED.md) cover authentication and the [evaluation script](../scripts/evaluate.py). The [hosted adapter](../app/hosted.py) combines REST, MCP and the agent behind one Vercel URL. [Adapter tests](../tests/test_hosted.py) cover host validation, the SDK and service probes. [Storage tests](../tests/test_hosted_storage.py) check TLS and role selection.
+
 ## 1.4.4 verification
 
 | Requirement | Implementation | Verification |

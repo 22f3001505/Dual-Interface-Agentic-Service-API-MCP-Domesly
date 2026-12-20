@@ -18,7 +18,7 @@ A small model still chooses actions inconsistently. The agent can enforce exact 
 
 Pydantic validates persisted proposals, drafts and recovery checkpoints. Typed scheduling requests and shared output schemas reduce adapter drift. Test coverage includes real HTTP, MCP, migrations, model stubs and fault injection.
 
-The planner loop still carries dynamic dictionaries for observations and temporary state. Coordinating the grammar, planner and runtime remains the most expensive area to maintain. Some tests have to simulate database privileges and time through an administrator in a disposable project. Hosted CI execution and portability beyond the tested host remain unverified.
+The planner loop still carries dynamic dictionaries for observations and temporary state. Coordinating the grammar, planner and runtime remains the most expensive area to maintain. Some tests have to simulate database privileges and time through an administrator in a disposable project. GitHub Actions exercised Linux CI. The [hosted deployment](HOSTED.md) also passed the authenticated evaluator. Multi-region deployments remain untested.
 
 ## Performance and efficiency
 

@@ -73,6 +73,11 @@ reset_test_budgets() {
 admin_sql("DELETE FROM request_budgets")'
 }
 reset_test_budgets
+DOMESLY_TOKEN="$(docker compose run --rm -T --no-deps bootstrap token Alice)" \
+    python -m scripts.evaluate \
+        --api-url "http://127.0.0.1:$API_PORT" \
+        --mcp-url "http://127.0.0.1:$MCP_PORT" \
+        --agent-url "http://127.0.0.1:$AGENT_PORT"
 python scripts/demo.py --restart
 python scripts/recovery.py
 if [ "${DOMESLY_LOAD_SECONDS:-0}" -gt 0 ]; then

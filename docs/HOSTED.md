@@ -1,0 +1,92 @@
+# Testing the Vercel deployment
+
+The [public service index](https://domesly.vercel.app/) lists the paths, release and readiness probes. Use only synthetic data. The public installation uses the deterministic demo planner. See the [agent guide](AGENT.md) for accepted phrases and the separate live-model option.
+
+| Interface | Public address | Test |
+|---|---|---|
+| REST | [Swagger UI](https://domesly.vercel.app/docs) · [OpenAPI](https://domesly.vercel.app/openapi.json) | [REST readiness](https://domesly.vercel.app/health/ready) |
+| MCP | [Streamable HTTP](https://domesly.vercel.app/mcp) | [MCP readiness](https://domesly.vercel.app/mcp/health/ready) |
+| Agent | [Swagger UI](https://domesly.vercel.app/agent/docs) · [OpenAPI](https://domesly.vercel.app/agent/openapi.json) | [Agent readiness](https://domesly.vercel.app/agent/health/ready) |
+
+## For reviewers
+
+The service index, specifications and probes are public. Scheduling requests and the MCP handshake need a one-hour bearer token from the deployment operator. Opening `/mcp` in a browser without credentials should return HTTP 401. Use an MCP client with Streamable HTTP and the `Authorization: Bearer <token>` header. In Swagger, select **Authorize** and paste just the token. A local Compose token uses a different signing key.
+
+Once you have the token, run these commands in a Bash shell inside the checkout. They keep credentials out of shell history.
+
+```bash
+uv sync --locked
+BASE=https://domesly.vercel.app
+curl -fsS "$BASE/health/ready"
+curl -fsS "$BASE/mcp/health/ready"
+curl -fsS "$BASE/agent/health/ready"
+read -rs -p 'Reviewer token: ' DOMESLY_TOKEN
+echo
+export DOMESLY_TOKEN
+uv run --frozen python -m scripts.evaluate \
+  --api-url "$BASE" --mcp-url "$BASE" --agent-url "$BASE/agent"
+unset DOMESLY_TOKEN
+```
+
+A successful run reports MCP discovery, a missing-record error, a new booking, replay, rejection of a changed payload, agent confirmation and two committed history entries. It leaves a cancelled synthetic appointment and its conversation for inspection. When a probe returns 503 after inactivity, wait a few seconds and check readiness again. For an interrupted write, look up the printed operation UUID using `GET /api/v1/operations/{operation_id}` before starting another evaluation.
+
+You can also run the whole evaluation offline from the [Docker setup](../README.md) using the locally issued token, without access to the hosted account.
+
+## For the deployment operator
+
+On the operator machine, the deployment-specific private key lives under `.domesly/production/private` outside Git and the deployment bundle. To issue a fresh token for Alice, run the following in a private terminal from the repository root. Share only the resulting short-lived token through a private channel. It grants the evaluator full scheduling access as that synthetic user.
+
+```sh
+DOMESLY_SECRETS="$PWD/.domesly/production" uv run --frozen python -m scripts.bootstrap token Alice
+```
+
+To test without displaying the token, use this command on the operator machine.
+
+```sh
+BASE=https://domesly.vercel.app
+DOMESLY_TOKEN="$(DOMESLY_SECRETS="$PWD/.domesly/production" uv run --frozen python -m scripts.bootstrap token Alice)" \
+  uv run --frozen python -m scripts.evaluate \
+  --api-url "$BASE" --mcp-url "$BASE" --agent-url "$BASE/agent"
+```
+
+## Reproduce a separate installation
+
+1. Create a separate Vercel project and dedicated Neon PostgreSQL instance. The assessed installation uses the free plan in `iad1`. Create an empty database named `domesly` in that instance. The migration owner needs permission to create roles and the `btree_gist` extension. The role names `agent`, `reader` and `writer` must be unused on a new instance.
+2. Run `uv sync --locked`, set the operator directory below and initialize keys once. Use a **new** private directory per deployment. Back it up securely. Keep the same keys and role passwords on subsequent deployments.
+3. Set the direct Neon host and owner login, then enter the database owner password through the hidden prompt. The owner runs migrations only. The example uses Bash and keeps secrets out of arguments and shell history.
+
+```bash
+umask 077
+export DOMESLY_SECRETS="$PWD/.domesly/production"
+uv run --frozen python -m scripts.bootstrap init
+export DOMESLY_NEON_HOST='replace-with-direct-endpoint.neon.tech'
+export DOMESLY_MIGRATION_USER='neondb_owner'
+read -rs -p 'Database owner password: ' OWNER_PASSWORD
+echo
+chmod 600 "$DOMESLY_SECRETS/admin/password"
+printf %s "$OWNER_PASSWORD" > "$DOMESLY_SECRETS/admin/password"
+unset OWNER_PASSWORD
+uv run --frozen alembic upgrade head
+unset DOMESLY_MIGRATION_USER
+```
+
+4. Select the intended project with `vercel link`. If the marketplace added administrative database variables, disconnect the project’s automatic resource binding after migration and retain the database. Verify that the production environment contains no database owner credentials. Use these five production variables, passing values through standard input.
+
+```bash
+printf %s "$DOMESLY_NEON_HOST" | vercel env add DOMESLY_NEON_HOST production --sensitive
+vercel env add DOMESLY_VERIFY_PEM production --sensitive < "$DOMESLY_SECRETS/public/verification.pem"
+for role in reader writer agent; do
+  upper=$(printf %s "$role" | tr '[:lower:]' '[:upper:]')
+  vercel env add "DOMESLY_${upper}_PASSWORD" production --sensitive < "$DOMESLY_SECRETS/$role/password"
+done
+```
+
+5. Run `vercel deploy --prod` from the reviewed checkout. For a custom alias set `DOMESLY_PUBLIC_HOST` to its exact hostname. Verify all three probes and run the evaluator with the new base URL. The submitted deployment was published through the Vercel CLI. GitHub Actions runs verification on pushes and pull requests. It does not publish to Vercel.
+
+## Deployment boundaries
+
+The [Vercel Python entry point](../index.py) dispatches to the same [REST, MCP and agent applications](../app/hosted.py) in a single ASGI function. The hosted agent calls the authenticated MCP transport with the official SDK in-process. Compose uses separate processes on a private network. Only the deployment operator holds the signing key. Vercel holds the public verification key and three scoped PostgreSQL passwords. The hosted runtime shares one process trust boundary across those roles.
+
+Connections use TLS with certificate and host verification. Hosted pools use at most two connections per role per instance. The database enforces the role limits across instances. Hosted admission permits five seconds for a cold database transaction and 7.5 seconds including the local queue. The Compose limits are 500 ms and three seconds respectively.
+
+Serverless maintenance can pause while idle. The next authenticated turn can recover a pending change. The hosted function has no volume-backed SQLite audit queue. If a read audit cannot be stored in PostgreSQL, the public deployment withholds the data. Compose additionally supports durable local buffering. The public endpoint is an assessment environment with four shared synthetic identities. For real customer use, plan account enrollment, token revocation, independent operator monitoring, backup restoration and durable scheduled maintenance.

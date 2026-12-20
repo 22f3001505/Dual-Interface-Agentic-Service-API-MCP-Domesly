@@ -2,9 +2,18 @@
 
 Domesly provides 13 scheduling operations through REST and MCP, plus an agent that discovers and calls MCP tools. The default local demo needs no paid credentials. The live provider uses an OpenAI-compatible endpoint. The database remains private to Compose.
 
+## Submission
+
+- [Public repository](https://github.com/22f3001505/Domesly), [execution instructions](README.md) and [Compose file](docker-compose.yml)
+- [End-to-end evaluation](scripts/evaluate.py), [database checks](tests/test_database.py) and [outage recovery](scripts/recovery.py)
+- [REST](https://domesly.vercel.app/docs), [MCP](https://domesly.vercel.app/mcp) and [agent](https://domesly.vercel.app/agent/docs) on Vercel with Neon Free
+- [Reviewer access](docs/HOSTED.md) and [GitHub Actions results](https://github.com/22f3001505/Domesly/actions/workflows/ci.yml)
+
+The authenticated HTTPS evaluation discovered 13 tools, checked missing-resource and retry errors, verified a replay across interfaces, inspected a booking through the agent and confirmed cancellation. PostgreSQL-backed history showed the two expected changes. All readiness probes returned HTTP 200. Unauthenticated requests to protected resources returned 401.
+
 ## Local validation
 
-The source at `1f838e9` passed 578 tests, with 96.93% application statement coverage. Both live scenarios passed on the final implementation. The [1.4.4 review](docs/REVIEW_1_4_4.md) records the test results, replica workload, live provider trials, upgrade checks and remaining limitations. See [1.4.3](docs/REVIEW_1_4_3.md) for the previous measurements.
+The source at `1f838e9` passed 578 tests, with 96.93% application statement coverage. Both live-model scenarios passed at that revision. The [1.4.4 review](docs/REVIEW_1_4_4.md) records the test results, replica workload, live provider trials, upgrade checks and remaining limitations. See [1.4.3](docs/REVIEW_1_4_3.md) for the previous measurements.
 
 **Upgrade** — Send the `proposal_id` from the specific preview with an affirmative or negative reply. Version 1.4.4 expects revision `0007`. Rebuild all three services together using the [upgrade instructions](docs/REVIEW_1_4_4.md#upgrade).
 
@@ -23,6 +32,6 @@ The source at `1f838e9` passed 578 tests, with 96.93% application statement cove
 
 ## Scope and remaining limitations
 
-This deployment uses a closed four-person directory, loopback ports and short-lived signed tokens. Only organizers can edit future appointments. Every live write requires confirmation. Demo mode asks before cancellations, member edits resumed from a name correction and direct edits to an older selection without a version. The offline planner understands the documented grammar. A live model can misunderstand an instruction, request clarification or time out. Review each proposed change.
+Each deployment uses four synthetic identities and short-lived signed tokens. Compose binds to loopback. Vercel exposes HTTPS. Only organizers can edit future appointments. Every live write requires confirmation. Demo mode asks before cancellations, member edits resumed from a name correction and direct edits to an older selection without a version. The offline planner understands the documented grammar. A live model can misunderstand an instruction, request clarification or time out. Review each proposed change.
 
-The test evidence covers local Docker execution, one local model family, a one-minute workload with two replicas per adapter and a separate capacity test. Hosted CI, hosted providers, prolonged saturation and public deployment remain unverified. Public enrollment, TLS and external calendars are outside the assignment. Existing installations retain business records until an operator applies a [retention policy](docs/SECURITY.md#operator-retention). Admission timeouts return 503. Other admission storage failures cause replicas to enforce separate local limits temporarily. If both audit stores fail, scheduling reads return 503 and unsuccessful attempts may lose their audit record.
+The test evidence covers local Docker execution, one local model family, a one-minute workload with two replicas per adapter and a separate capacity test. GitHub Actions and the public demo were exercised. Hosted model providers, prolonged saturation and multi-region failover remain unverified. Public enrollment and external calendars are outside the assignment. Existing installations retain business records until an operator applies a [retention policy](docs/SECURITY.md#operator-retention). Admission timeouts return 503. Other admission storage failures cause replicas to enforce separate local limits temporarily. If both audit stores fail, scheduling reads return 503 and unsuccessful attempts may lose their audit record.

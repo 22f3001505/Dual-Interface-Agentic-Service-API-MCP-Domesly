@@ -1,11 +1,13 @@
 """Bounded process-local pools. Every caller scopes a separate transaction."""
 
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Literal
 from uuid import UUID
 
+import certifi
 from sqlalchemy import URL, event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
@@ -20,6 +22,23 @@ _pools: dict[Role, AsyncEngine] = {}
 
 
 def database_url(role: str) -> URL:
+    if role not in {"admin", "agent", "writer", "reader"}:
+        raise ValueError("Unknown database role")
+    if host := os.getenv("DOMESLY_NEON_HOST"):
+        if not re.fullmatch(r"[a-z0-9.-]+\.neon\.tech", host) or "-pooler." in host:
+            raise ValueError("Expected a direct Neon hostname")
+        # The deployment receives only the three runtime passwords. Run
+        # migrations separately with the owner's local credential file.
+        username = os.environ["DOMESLY_MIGRATION_USER"] if role == "admin" else role
+        password = None if role == "admin" else os.getenv(f"DOMESLY_{role.upper()}_PASSWORD")
+        return URL.create(
+            "postgresql+psycopg",
+            username=username,
+            password=password or (SECRETS / role / "password").read_text().strip(),
+            host=host,
+            database="domesly",
+            query={"sslmode": "verify-full", "sslrootcert": certifi.where()},
+        )
     return URL.create(
         "postgresql+psycopg",
         username=role,
@@ -32,12 +51,13 @@ def database_url(role: str) -> URL:
 
 def engine(role: Role) -> AsyncEngine:
     if role not in _pools:
+        hosted = bool(os.getenv("DOMESLY_NEON_HOST"))
         db = create_async_engine(
             database_url(role),
-            pool_size=5,
+            pool_size=2 if hosted else 5,
             # Two replicas each of API and MCP can share a 24-connection
             # PostgreSQL role. Leave four slots for migrations and probes.
-            max_overflow=3 if role == "agent" else 0,
+            max_overflow=3 if role == "agent" and not hosted else 0,
             pool_timeout=5,
             pool_pre_ping=True,
             pool_recycle=1200,
