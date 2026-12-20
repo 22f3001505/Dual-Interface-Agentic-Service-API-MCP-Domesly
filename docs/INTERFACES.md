@@ -88,7 +88,7 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 | `POST /appointments/{appointment_id}/members` | `add_meeting_member` | Supply `user_id` and optional `role`, which defaults to `required`. |
 | `PATCH /appointments/{appointment_id}/members/{user_id}` | `update_meeting_member` | Supply `role` as `required` or `optional`. Both reserve time. |
 | `DELETE /appointments/{appointment_id}/members/{user_id}` | `remove_meeting_member` | No body. Releases that guest's slot. |
-| `GET /appointments/{appointment_id}/history` | `appointment_history` | Up to 100 committed changes, newest first. |
+| `GET /appointments/{appointment_id}/history` | `appointment_history` | Committed changes, newest first. Optional `limit` and exclusive `before_version`. |
 | `GET /operations/{operation_id}` | `get_operation_status` | Returns the caller's original committed result and tool name. |
 
 ### Mutations and read access
@@ -99,6 +99,10 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 - Members can read their meetings. Only the organizer may change upcoming scheduled meetings. Cancellation is terminal. Guests removed from a meeting lose read access.
 - Choose a future time, an IANA timezone and ISO timestamps including UTC or a valid offset for the zone. Both the submitted and localized timestamps must fall in years 2–9998. Duration must be 5 minutes to 8 hours of elapsed time. New booking and move history records use the same localized timestamps as the verified calendar snapshot. Adjacent slots are allowed. Up to 20 distinct guests may be invited. Exclude the organizer from the guest list.
 - Calendar filters select appointments overlapping the supplied interval. Results are ordered by start time, then ID. Status accepts `scheduled` or `cancelled`. Page size defaults to 25 with a maximum of 100. Offset ranges from 0 to 10,000. URL-encode positive UTC offsets in query strings.
+
+### Page through appointment history
+
+Request `GET /api/v1/appointments/{appointment_id}/history?limit=25`. The page size is 1–100, default 100. The response contains `events` and `next_before_version`. For example, if the latter is 43, request `?limit=25&before_version=43` to fetch retained changes older than version 43. Stop when the value is null. MCP accepts the same fields as integers on `appointment_history`. Each page checks current visibility. Newer edits leave older page boundaries intact. Operator retention can remove earlier entries.
 
 ### Page through a calendar
 

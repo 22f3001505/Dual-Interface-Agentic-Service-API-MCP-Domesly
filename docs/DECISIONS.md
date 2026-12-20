@@ -34,9 +34,9 @@ A short Postgres lease prevents overlapping turns. Structured state stores verif
 
 A short-lived Ed25519 token ties each request to a registered synthetic user. Only the operator job receives the signing key. This lets the reviewer demonstrate ownership checks without registering a third-party account. The operator can mint any demo identity. A public service would use a trusted identity provider, scoped authorization, audited provisioning, rotation, TLS and a deployment-specific MCP authorization flow.
 
-## 7 · Keep reads available during an audit-writer failure
+## 7 · Require a durable audit destination for successful reads
 
-The reader completes its own scoped PostgreSQL transaction. Successful reads try to persist an audit record in a separate transaction with a 500 ms budget. On error or timeout the service attempts a volume-backed queue insert under a separate one-second deadline. It returns the original result and logs the fallback outcome. Recovery deduplicates on the same event UUID. Loss is still possible before either store commits, or when both are unavailable. Scheduling writes still commit with their audit records in the same transaction.
+The reader completes its own scoped PostgreSQL transaction. Successful reads try to persist an audit record in a separate transaction with a 500 ms budget. On error or timeout the service attempts a volume-backed queue insert under a separate one-second deadline. The service logs the fallback outcome. It releases a successful read only after one destination acknowledges the event. A disabled, full or unreachable queue during a writer outage makes the read unavailable. Existing errors keep their status. Recovery deduplicates on the same event UUID. Scheduling writes still commit with their audit records in the same transaction.
 
 ## 8 · Reuse MCP transport within each turn
 
@@ -96,10 +96,16 @@ The live planner can supply guest names in one response. The adapter converts th
 
 ## 21 · Renew short leases while a turn is active
 
-The agent renews ownership every five seconds using a 15-second database deadline. Renewal, logging and checkpointing share a per-turn lock. Each checks ownership in a short transaction using the database clock after taking the row lock. The extra database traffic reduces the wait for recovery when a worker dies. A pause lasting beyond the deadline can interrupt a healthy worker. After expiry, the next message recovers the existing operation without submitting a second write.
+The agent renews ownership every five seconds using a 15-second database deadline. Renewal, logging and checkpointing share a per-turn lock. Each checks ownership in a short transaction using the database clock after taking the row lock. The extra database traffic reduces the wait for recovery when a worker dies. A pause lasting beyond the deadline can interrupt a healthy worker. After expiry, the maintenance worker or the next authenticated message can recover the existing turn. Neither resubmits the write.
 
 ## 22 · Bound shared state and retain replay keys
 
-Replicas reserve one request at a time in an actor-scoped row using a PostgreSQL conflict update. The row keeps only the last 60 or 600 timestamps according to the service. Admission adds one transaction to authenticated requests. A database outage temporarily leaves processes with local enforcement. This preserves service during a writer outage while weakening aggregate limits.
+Replicas reserve one request at a time in an actor-scoped row using a PostgreSQL conflict update. The row keeps only the last 60 or 600 timestamps according to the service. Admission adds one transaction to authenticated requests. PostgreSQL serializes updates to a single budget row. Each process queues competing updates for that actor before borrowing connections. Only admission runs under the lock. A timeout returns 503 because the charge may have committed. Other database failures temporarily leave processes with local enforcement. This preserves service during a writer outage while weakening aggregate limits.
 
 Retention uses bounded operator-selected batches. Expiring only the result preserves the evidence needed to reject a second execution with the same operation key. Application roles cannot prune history. A successful dry run gives an upper bound for one batch at that moment. The apply step selects eligible rows again and skips locks.
+
+## 23 · Retain evidence until the conversation reply commits
+
+The scheduler transaction and the conversation transaction can finish independently. The runtime writes a verified result into private, actor-scoped conversation storage while appending the public summary. A worker that sees a valid receipt can reconstruct the reply and clear the checkpoint without retaining a bearer token. If storage fails before this receipt exists, an authenticated MCP lookup is still necessary. An unverifiable result cannot justify reporting success.
+
+The cost is a temporary second copy of the appointment and additional database work on each verified change. The receipt can include the title and roster, so it must share conversation privacy controls and stay out of the activity log.

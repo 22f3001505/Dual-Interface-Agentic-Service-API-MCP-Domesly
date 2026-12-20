@@ -17,16 +17,16 @@ export API_PORT=${TEST_API_PORT:-18000} MCP_PORT=${TEST_MCP_PORT:-18001} AGENT_P
 export COMPOSE_PROJECT_NAME="domesly-check-$(python -c 'import uuid;print(uuid.uuid4().hex[:10])')"
 case "${1:-}" in
     --benchmark-replicas|--benchmark-capacity)
-        export COMPOSE_FILE=compose.yaml:compose.replicas.yaml
+        export COMPOSE_FILE=docker-compose.yml:compose.replicas.yaml
         export DOMESLY_LOAD_SECONDS=${DOMESLY_LOAD_SECONDS:-180}
         ;;
     --benchmark|--benchmark-live|--benchmark-history)
         # Keep coverage tracing and previous test records out of latency samples.
-        export COMPOSE_FILE=compose.yaml
+        export COMPOSE_FILE=docker-compose.yml
         export DOMESLY_LOAD_SECONDS=${DOMESLY_LOAD_SECONDS:-180}
         ;;
     "")
-        export COMPOSE_FILE=compose.yaml:compose.check.yaml
+        export COMPOSE_FILE=docker-compose.yml:compose.check.yaml
         WORK="$(mktemp -d "$PWD/.coverage-data-XXXXXXXX")"
         export REPORTS="$WORK/reports"
         mkdir "$REPORTS"

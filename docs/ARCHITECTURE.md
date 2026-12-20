@@ -26,11 +26,11 @@ flowchart TB
   end
 ```
 
-`bootstrap` generates role passwords and an Ed25519 key pair on first start. The networkless operator container keeps the private key. PostgreSQL accepts connections on a private Docker network. After its TCP health check succeeds, Alembic installs the schema, seed identities and grants. The API and MCP wait for migration success. The agent also waits for MCP readiness. See [Compose](../compose.yaml) and the [Compose startup order reference](https://docs.docker.com/compose/how-tos/startup-order/).
+`bootstrap` generates role passwords and an Ed25519 key pair on first start. The networkless operator container keeps the private key. PostgreSQL accepts connections on a private Docker network. After its TCP health check succeeds, Alembic installs the schema, seed identities and grants. The API and MCP wait for migration success. The agent also waits for MCP readiness. See [Compose](../docker-compose.yml) and the [Compose startup order reference](https://docs.docker.com/compose/how-tos/startup-order/).
 
 ## Persistent model
 
-See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py), [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py), [appointment history](../migrations/versions/0005_appointment_history.py) and [shared quotas and retention indexes](../migrations/versions/0006_shared_budgets.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
+See the [frozen baseline SQL](../migrations/versions/0001_schema.sql) for all columns and constraints and the [grant](../migrations/versions/0001_scheduler.py), [row isolation](../migrations/versions/0002_actor_isolation.py), [confirmation and recovery](../migrations/versions/0003_conversation_recovery.py), [indexed calendar visibility](../migrations/versions/0004_calendar_visibility.py), [appointment history](../migrations/versions/0005_appointment_history.py), [shared quotas and retention indexes](../migrations/versions/0006_shared_budgets.py) and [private result receipts](../migrations/versions/0007_recover_turns.py) migrations. The dotted edges below represent logical audit and identity links. They allow failed requests and synthetic references to remain auditable.
 
 ```mermaid
 erDiagram
@@ -94,6 +94,7 @@ erDiagram
         uuid actor_id
         jsonb state
         jsonb in_flight
+        jsonb verified_result
         uuid active_turn
         timestamptz lease_until
         timestamptz expires_at
@@ -155,13 +156,16 @@ sequenceDiagram
     DB-->>S: Commit or reject conflict
     S-->>M: Outcome
     M-->>A: Structured tool result
-    A->>DB: Commit reply, terminal event, reference and lease release
+    A->>DB: Save verified receipt with sanitized commit event
+    A->>DB: Save reply, terminal event and reference, clear receipt and release lease
     A-->>U: Verified outcome
 ```
 
-A planner never holds a database connection while waiting for an external tool or model. A 15-second lease serializes turns within one conversation. A background task uses a short transaction every five seconds to renew it within the turn budget. Renewal, checkpoints and finish operations are serialized for the current lease. The next message after expiry fences the old worker with a new deadline.
+A planner never holds a database connection while waiting for an external tool or model. A 15-second lease serializes turns within one conversation. A background task uses a short transaction every five seconds to renew it within the turn budget. Renewal, checkpoints and finish operations are serialized for the current lease. After expiry, a row lock fences stale workers during local recovery. An authenticated recovery that needs MCP takes a new lease before releasing the lock.
 
-The agent sets `in_flight` to an empty JSON object on reservation. An interrupted worker that leaves this marker could not have submitted a change. Before the first write, the agent replaces the marker with a validated change. Recovery performs a read-only MCP operation lookup for that change and restores verified results. Unverifiable outcomes end as `unknown` with no pending action. Finalization clears the checkpoint to SQL `NULL`. A running legacy turn with SQL `NULL` lacks evidence of what was submitted, so it also ends as `unknown`. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
+The agent reserves `in_flight` as an empty JSON object. With no receipt, this proves that no write left the worker. Before submission the agent persists the validated change. When a result verifies, the agent saves the private `verified_result` and sanitized commit event atomically. The terminal transaction clears both fields. A timeout checks the durable step number and any receipt before recording the terminal event.
+
+Each maintenance pass locks at most eight eligible abandoned conversations per actor with `SKIP LOCKED`. It closes interrupted planning and reconstructs replies for verified changes. If a receipt fails verification, the worker removes it from the queue and preserves valid intent. A staged change without a receipt needs a read-only MCP lookup on the next authenticated message. An unresolved operation or a legacy turn with no evidence closes as `unknown`. The scheduler and conversation store have separate commit boundaries. The operation ID links them if a response is lost.
 
 ## Concurrent requests and retries
 
@@ -184,11 +188,11 @@ Either contender may win. A participant has a half-open range `[start, end)`. A 
 
 ## Trace a request
 
-An HTTP caller receives `X-Request-ID` and `X-Correlation-ID`. The agent forwards correlation and conversation IDs to MCP. Each MCP call has its own HTTP request ID. The agent stores its parent request ID with the turn. Use `GET /api/v1/conversations/{id}/runs` on port 8002 and `GET /api/v1/appointments/{id}/history` on port 8000. The first shows the actions considered and attempted. The second shows up to 100 committed changes. Cross-reference both with `audit_events.correlation_id` for operator diagnostics.
+An HTTP caller receives `X-Request-ID` and `X-Correlation-ID`. The agent forwards correlation and conversation IDs to MCP. Each MCP call has its own HTTP request ID. The agent stores its parent request ID with the turn. Use `GET /api/v1/conversations/{id}/runs` on port 8002 and `GET /api/v1/appointments/{id}/history` on port 8000. The first shows the actions considered and attempted. The second returns up to 100 committed changes per page. Pass `next_before_version` as the next `before_version` to select older changes without shifting pages when another client edits the meeting. Cross-reference both with `audit_events.correlation_id` for operator diagnostics.
 
 ## Async work and resource ownership
 
-Compose runs one Uvicorn process per adapter. The HTTP concurrency ceilings are 100 each for REST and MCP and 50 for the agent. Concurrent requests use asynchronous I/O on the process event loop. The application has no per-request worker thread or global conversation lock. An asynchronous PostgreSQL upsert enforces the per-actor limit across replicas. Each actor and service has at most one bounded row. When admission storage is unavailable the process applies its local window and logs the fallback. Audit queue file operations run off the event loop. PostgreSQL constraints, row locks and leases arbitrate work across tasks and processes.
+Compose runs one Uvicorn process per adapter. The HTTP concurrency ceilings are 100 each for REST and MCP and 50 for the agent. Concurrent requests use asynchronous I/O on the process event loop. The application has no per-request worker thread or global conversation lock. An asynchronous PostgreSQL upsert enforces the per-actor limit across replicas. Each actor and service has at most one bounded row. A short per-actor lock queues competing budget updates ahead of pool checkout and is released before request processing. A timeout rejects the request with 503. Other admission storage failures trigger the local window and a fallback log. Audit queue file operations run off the event loop. PostgreSQL constraints, row locks and leases arbitrate work across tasks and processes.
 
 Each of the two API and two MCP processes in the replica test is limited to five reader and five writer connections. The combined maximum of 20 per role leaves four slots under each database role limit. Two agents can use up to 16 connections in total on the agent role. Recalculate the limits before adding workers.
 

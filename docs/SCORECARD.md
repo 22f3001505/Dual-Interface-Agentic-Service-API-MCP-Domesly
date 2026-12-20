@@ -6,13 +6,13 @@ The earlier checklist gave full credit for passing a fixed collection of tests. 
 
 Both public scheduling interfaces use one transaction and authorization layer. The agent has a separate role and uses authenticated MCP for all appointment work. A late worker cannot overwrite a reclaimed turn. No database connection waits on inference.
 
-The hardest boundary is still the gap between a scheduler commit and conversation finalization. Recovery is driven by the next message and can wait out a 90-second lease. During that interval a caller can see a running turn and a committed appointment. A failed lookup leaves an explicit unknown outcome. The coordination mechanism is appropriate for a local service with four registered identities. Larger deployments would need a way to discover and reconcile abandoned work across many accounts.
+The scheduler can commit before the conversation finishes. A 15-second lease and a maintenance pass every five seconds bound the usual delay for interrupted planning and saved receipts. A crash between the scheduler commit and receipt storage still needs an authenticated message for an MCP lookup. The worker enumerates four local identities. A larger directory needs a different way to discover abandoned work.
 
 ## Technical correctness
 
 The strongest evidence is the test that denies the agent permission to finalize a real booked meeting. On retry after lease expiry, a read-only operation lookup restores the result and the database shows exactly one write. The two-tab test independently checks both appointments after replay. Other tests verify guest identity, a busy participant omitted by a planner, stale versions, transaction rollback and concurrent booking.
 
-A small model still chooses actions inconsistently. The agent can enforce exact targets and recognized language patterns, but an unsupported phrase may require another turn. The offline grammar handles one member change at a time. A live preview is a meaningful human review step, especially for requests outside the supported grammar. Read audit inserts remain best effort during a writer outage.
+A small model still chooses actions inconsistently. The agent can enforce exact targets and recognized language patterns, but an unsupported phrase may require another turn. The offline grammar handles one member change at a time. A live preview is a meaningful human review step, especially for requests outside the supported grammar. A scheduling read requires a writer or local queue acknowledgement. A host failure can still destroy deferred events before replay.
 
 ## Code quality and style
 
@@ -24,4 +24,4 @@ The planner loop still carries dynamic dictionaries for observations and tempora
 
 A late calendar page now has a cursor path and an optimized visibility check. Calendar reads batch memberships. The updated load harness checks database outcomes, including deadlocks, alongside the HTTP responses.
 
-The price of deterministic lock order is serialization even for disjoint appointments on the same participant-day. Every durable step also incurs a transaction. The benchmark is closed-loop, uses a small fixed directory and cannot predict performance under a sustained arrival rate, multiple replicas or provider saturation. Host inference costs are outside the Docker CPU and memory figures. See the [measurements and limits](TEST_REPORT.md).
+The price of deterministic lock order is serialization even for disjoint appointments on the same participant-day. Every durable step also incurs a transaction. The benchmark is closed-loop, uses a small fixed directory and cannot predict performance under sustained open-loop arrivals, multi-host failover or provider saturation. Host inference costs are outside the Docker CPU and memory figures. See the [measurements and limits](REVIEW_1_4_4.md).
