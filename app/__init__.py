@@ -2,4 +2,4 @@
 
 PROJECT_TITLE = "Dual Interface Agentic Service (API & MCP, (Domesly))"
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"

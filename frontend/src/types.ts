@@ -1,0 +1,59 @@
+export type User = { id: string; name: string; timezone: string }
+export type GuestRole = 'required' | 'optional'
+export type Member = Pick<User, 'id' | 'name'> & { role: 'organizer' | GuestRole }
+export type Slot = { start_at: string; end_at: string; timezone: string }
+export type Booking = Slot & { title: string; member_ids: string[] }
+export type Meeting = Slot & {
+  id: string
+  title: string
+  members: Member[]
+  organizer_id: string
+  status: 'scheduled' | 'cancelled'
+  version: number
+}
+export type HistoryEntry = {
+  tool: string
+  created_at: string
+  version: number
+  actor_id: string
+  changes: Record<string, unknown>
+}
+export type Step = {
+  turn_id: string
+  step: number
+  event: { tool?: string | null; summary?: string; status?: string }
+  created_at: string
+}
+export type Reply = {
+  turn_id: string
+  reply: string
+  status: 'completed' | 'unknown'
+  proposal_id?: string | null
+}
+export interface Service {
+  mode: 'demo' | 'live'
+  me: User
+  users: User[]
+  list(from: Date, to: Date): Promise<Meeting[]>
+  available(slot: Slot, memberIds: string[]): Promise<boolean>
+  book(data: Booking): Promise<Meeting>
+  reschedule(item: Meeting, slot: Slot): Promise<Meeting>
+  cancel(item: Meeting): Promise<Meeting>
+  changeMember(
+    item: Meeting,
+    action: 'add' | 'update' | 'remove',
+    userId: string,
+    role?: GuestRole,
+  ): Promise<Meeting>
+  history(item: Meeting): Promise<HistoryEntry[]>
+  start(): Promise<string>
+  send(id: string, message: string, proposalId?: string): Promise<Reply>
+  runs(id: string): Promise<Step[]>
+}
+export type MeetingTarget = { item: Meeting } | { date: Date }
+export type DialogProps = {
+  service: Service
+  target: MeetingTarget
+  onClose: () => void
+  onChange: (item: Meeting) => void
+}

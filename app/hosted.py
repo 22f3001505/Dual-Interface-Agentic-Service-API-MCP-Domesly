@@ -8,11 +8,11 @@ from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, RedirectResponse
 from starlette.routing import Mount
 from starlette.types import Receive, Scope, Send
 
-from app import PROJECT_TITLE, __version__, api, mcp_server
+from app import PROJECT_TITLE, __version__, api, frontend, mcp_server
 from app.agent import main as agent
 from app.agent import memory
 from app.agent.client import local_mcp
@@ -64,11 +64,20 @@ async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
     # Normalize trailing slashes before switching to a trusted service Host.
     # Otherwise the inner router could redirect callers to an internal URL.
     path = scope["path"].rstrip("/") or "/"
+    if path == "/app" or path.startswith("/app/"):
+        page = await frontend.response(path, scope)
+        await page(scope, receive, send)
+        return
+
     if path == "/" and scope["method"] in {"HEAD", "GET"}:
+        if frontend.bundle is not None and frontend.prefers_html(headers):
+            await RedirectResponse("/app/", headers={"Vary": "Accept"})(scope, receive, send)
+            return
         await JSONResponse(
             {
                 "service": PROJECT_TITLE,
                 "version": __version__,
+                **({"app": "/app/"} if frontend.bundle is not None else {}),
                 "api": "/api/v1",
                 "api_docs": "/docs",
                 "integration_demo": "/demo/integrations",
@@ -76,7 +85,8 @@ async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
                 "agent_docs": "/agent/docs",
                 "mcp": "/mcp",
                 "readiness": ["/health/ready", "/agent/health/ready", "/mcp/health/ready"],
-            }
+            },
+            headers={"Vary": "Accept"},
         )(scope, receive, send)
         return
 

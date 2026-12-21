@@ -2,9 +2,15 @@
 
 The service schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 13 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
 
+## [Open the Domesly calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/)
+
+Try **Book a meeting** in the assistant, confirm the proposed time, then open **Activity** to inspect the steps. Select a calendar entry to see attendees and history. **Meetings** lets you search by title or guest. **Integrations** runs the isolated partner simulation. Use the moon or sun icon to switch themes.
+
+The initial **Demo workspace** uses sample data, a limited in-browser assistant and local storage. It works without a token. Open the account menu to reset the samples or connect to the real REST and agent services with a [short-lived token](docs/HOSTED.md#for-reviewers). Connected operations use the selected environment’s shared synthetic calendars. The browser keeps the token in memory until disconnect or reload. Chat context in the UI lasts for the current session. A connected demo planner can commit a booking immediately when you send a message. The UI presents confirmation buttons when the server returns a proposal.
+
 ## Live testing
 
-[REST API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs) · [MCP endpoint](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) · [Agent API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) · [Service index](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/) · [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml)
+[REST API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/docs) · [MCP endpoint](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/mcp) · [Agent API docs](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/agent/docs) · [Calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/) · [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml)
 
 **[Run the calendar integration demo](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/demo/integrations)** without credentials. It simulates a signed webhook, token refresh, HTTP 429 and recovery from a dead-letter queue. Look for `"verified": true` and one delivered event. The [integration guide](docs/INTEGRATIONS.md) includes the test command and two-server setup.
 
@@ -37,6 +43,29 @@ The [evaluator](scripts/evaluate.py) discovers tools with the MCP SDK, checks an
 The default `demo` provider understands a [limited set of English requests](docs/AGENT.md). It needs no model credentials. Both modes use the actual MCP service and PostgreSQL. For broader language support, configure `LLM_PROVIDER=live`, `LLM_MODEL` and `LLM_API_KEY` in your local `.env` and run `docker compose up -d agent`. The live adapter uses an OpenAI-compatible Chat Completions endpoint and requests confirmation before each write. Live readiness also checks that the authenticated model catalog lists the configured model. The [Ollama guide](docs/AGENT.md#verify-with-ollama) covers a local model run.
 
 To stop the stack, use `docker compose down`. Named volumes retain credentials, appointments and conversations. For startup issues, run `docker compose ps -a` and `docker compose logs --tail 50 migrate api mcp agent`. If you change ports in `.env`, export the same values before running the demo.
+
+## Run the frontend locally
+
+Use Node.js 22.12 or newer and npm. The [React and TypeScript frontend](frontend/src/main.tsx) starts in demo mode. Run the following from the repository root.
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [localhost on port 5173](http://127.0.0.1:5173/app/). For connected scheduling start Compose as above and issue a local token with `docker compose run --rm -T --no-deps bootstrap token Alice` from the repository root. Paste only the token into **Account and connections**. The Vite server proxies local REST and agent calls to ports 8000 and 8002. If you use custom ports, export `API_PORT` and `AGENT_PORT` before starting Vite. The optional integration test button calls the public simulation via the development proxy.
+
+Run UI checks in `frontend/` with the following commands.
+
+```sh
+npm test
+npm run build
+npx playwright install chromium
+npm run e2e
+```
+
+The build writes `frontend/dist`. The [hosted application](app/hosted.py) serves this directory at `/app/` and redirects browser navigation at `/` there when the bundle exists. For service discovery request `/` with `Accept: application/json`. The separate Docker services work independently of this build.
 
 ## Connect
 
@@ -84,7 +113,7 @@ The [REST and MCP examples](docs/INTERFACES.md) show how to book over REST and c
 
 Keep your original `.env` and Compose project name. If you used the old default, set `COMPOSE_PROJECT_NAME=domesly` in `.env` before running Compose. Back up PostgreSQL and preserve the database, credential and audit volumes together.
 
-Version 1.5.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
+Version 1.6.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
 
 ```sh
 docker compose stop agent api mcp
@@ -112,7 +141,7 @@ scripts/check.sh
 
 ## Scope
 
-The local and hosted services each use four synthetic accounts. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Meetings last between five minutes and eight hours. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery, public sign-up or separate frontend. Live mode sends scheduling context to the configured provider. Use synthetic data.
+The local and hosted services each use four synthetic accounts. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Meetings last between five minutes and eight hours. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery or public sign-up. Live mode sends scheduling context to the configured provider. Use synthetic data.
 
 ## Documentation
 

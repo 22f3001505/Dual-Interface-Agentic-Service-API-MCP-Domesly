@@ -1,0 +1,346 @@
+.meeting-dialog {
+  inset: 0;
+  width: min(480px, calc(100% - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 30px 100px #0003;
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.meeting-dialog::backdrop {
+  background: rgb(0 0 0 / 44%);
+}
+.meeting-dialog .md-sheet {
+  padding: 24px;
+}
+.meeting-dialog
+  :is(
+    header,
+    footer,
+    .md-section,
+    .md-check,
+    .md-person,
+    .md-zone,
+    .md-loading,
+    .md-choices,
+    .md-label,
+    .md-overview div
+  ) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.meeting-dialog header {
+  margin: 0 0 22px;
+  align-items: flex-start;
+}
+.meeting-dialog h2 {
+  flex: 1;
+  margin: 3px 0 0;
+  font-size: 20px;
+  line-height: 1.32;
+  font-weight: 620;
+  letter-spacing: -0.035em;
+}
+.meeting-dialog h2:focus {
+  outline: none;
+}
+.meeting-dialog :is(fieldset, ol, p) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.meeting-dialog :is(button, input, select) {
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 11px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+.meeting-dialog :is(button, select) {
+  cursor: pointer;
+}
+.meeting-dialog button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 520;
+  line-height: 1.3;
+}
+.meeting-dialog svg {
+  flex-shrink: 0;
+}
+.meeting-dialog :is(button, input, select):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.meeting-dialog :is(button, input, select):disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.meeting-dialog :is(button, select, input):enabled:hover {
+  border-color: var(--ink);
+}
+.meeting-dialog :is(.md-solid, button[aria-pressed='true']) {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+.meeting-dialog button.md-icon,
+.meeting-dialog button.md-link {
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+}
+.meeting-dialog button.md-icon {
+  width: 32px;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.meeting-dialog header .md-icon:last-child {
+  margin-right: -6px;
+}
+.meeting-dialog .md-link:enabled:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.meeting-dialog :is(label, .md-label) {
+  font-size: 13px;
+  font-weight: 560;
+}
+.meeting-dialog label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.meeting-dialog input {
+  width: 100%;
+  font-size: 14px;
+  font-weight: 400;
+}
+.meeting-dialog input::placeholder {
+  color: var(--muted);
+}
+.meeting-dialog .md-subject {
+  font-size: 16px;
+  font-weight: 560;
+  margin-bottom: 12px;
+}
+.meeting-dialog .md-time-fields {
+  display: grid;
+  grid-template-columns: 1.25fr 1.15fr 0.9fr;
+  gap: 10px;
+  margin: 18px 0 10px;
+}
+.meeting-dialog .md-minutes {
+  position: relative;
+}
+.meeting-dialog .md-minutes input {
+  padding-right: 39px;
+  appearance: textfield;
+}
+.meeting-dialog .md-minutes input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.meeting-dialog .md-minutes span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  right: 10px;
+  inset-block: 0;
+  font-weight: 400;
+  color: var(--muted);
+  pointer-events: none;
+}
+.meeting-dialog :is(.md-zone, .md-check, .md-choices) {
+  flex-wrap: wrap;
+}
+.meeting-dialog :is(.md-zone, .md-note, .md-role, .md-check span, .md-loading, .md-version) {
+  font-size: 12px;
+  color: var(--muted);
+}
+.meeting-dialog .md-zone {
+  gap: 5px;
+}
+.meeting-dialog .md-zone span {
+  margin-left: auto;
+}
+.meeting-dialog .md-guest-options {
+  margin-top: 22px;
+}
+.meeting-dialog .md-choices {
+  margin-top: 8px;
+  gap: 6px;
+}
+.meeting-dialog .md-choices button {
+  border-radius: 30px;
+  min-height: 34px;
+  padding: 6px 12px;
+}
+.meeting-dialog .md-check {
+  justify-content: space-between;
+  margin-top: 18px;
+}
+.meeting-dialog fieldset > .md-note {
+  margin-top: 16px;
+}
+.meeting-dialog .md-overview {
+  display: grid;
+  gap: 11px;
+  font-size: 14px;
+  margin: 0 0 20px;
+}
+.meeting-dialog .md-overview svg {
+  color: var(--muted);
+}
+.meeting-dialog .md-section {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 13px;
+}
+.meeting-dialog .md-people {
+  margin: 6px 0 14px;
+}
+.meeting-dialog .md-person {
+  min-height: 44px;
+}
+.meeting-dialog .md-initials {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 600;
+}
+.meeting-dialog .md-name {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+}
+.meeting-dialog .md-role {
+  text-transform: capitalize;
+}
+.meeting-dialog .md-person :is(button:not(.md-icon), select) {
+  padding: 5px 8px;
+  min-height: 32px;
+  font-size: 12px;
+}
+.meeting-dialog .md-invite {
+  border-top: 1px solid var(--line);
+  padding: 17px 0 6px;
+  margin-top: 12px;
+}
+.meeting-dialog .md-timeline {
+  padding: 14px 0;
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  justify-content: flex-start;
+  gap: 9px;
+}
+.meeting-dialog .md-timeline svg:last-child {
+  margin-left: auto;
+}
+.meeting-dialog .md-history li {
+  display: flex;
+  gap: 14px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.meeting-dialog .md-history .md-note {
+  margin-top: 3px;
+}
+.meeting-dialog .md-version {
+  align-self: flex-start;
+  min-width: 30px;
+  font-variant-numeric: tabular-nums;
+}
+.meeting-dialog footer {
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 23px;
+}
+.meeting-dialog footer button {
+  padding-inline: 15px;
+}
+.meeting-dialog .md-timeline + footer {
+  margin-top: 10px;
+}
+.meeting-dialog p[role='alert'] {
+  border-left: 2px solid var(--ink);
+  padding-left: 12px;
+  font-size: 13px;
+  margin-top: 15px;
+}
+.meeting-dialog .md-loading {
+  margin-top: 12px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes md-loading-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .meeting-dialog .md-loading svg {
+    animation: md-loading-spin 1.1s linear infinite;
+  }
+}
+@media (max-width: 485px) {
+  .meeting-dialog .md-sheet {
+    padding: 18px;
+  }
+  .meeting-dialog .md-time-fields {
+    grid-template-columns: 1.4fr 1fr;
+  }
+  .meeting-dialog .md-time-fields label:first-child {
+    grid-column: 1 / -1;
+  }
+  .meeting-dialog .md-zone span {
+    margin-left: 0;
+    width: 100%;
+  }
+  .meeting-dialog footer button {
+    padding: 9px;
+  }
+  .meeting-dialog .md-person {
+    gap: 6px;
+  }
+  .meeting-dialog .md-person :is(button:not(.md-icon), select) {
+    padding-inline: 6px;
+  }
+}
+@media (pointer: coarse) {
+  .meeting-dialog :is(input, select),
+  .meeting-dialog .md-person select {
+    font-size: 16px;
+  }
+  .meeting-dialog :is(button, input, select),
+  .meeting-dialog .md-person :is(button, select),
+  .meeting-dialog button.md-icon,
+  .meeting-dialog button.md-link {
+    min-height: 44px;
+  }
+  .meeting-dialog button.md-icon {
+    width: 44px;
+  }
+}

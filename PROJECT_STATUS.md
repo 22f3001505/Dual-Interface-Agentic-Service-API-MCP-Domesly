@@ -1,7 +1,8 @@
-# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.5.0
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.6.0
 
 ## Submission checklist
 
+- [x] [Black-and-white calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/) with [local setup](README.md#run-the-frontend-locally) and [browser tests](frontend/e2e/meeting.spec.ts)
 - [x] [Public repository](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly) with [setup and upgrade instructions](README.md)
 - [x] [Docker Compose](docker-compose.yml) for PostgreSQL, migrations, REST, MCP and the agent, with an [environment template](.env.example)
 - [x] [End-to-end evaluator](scripts/evaluate.py), [restart demo](docs/DEMO_GUIDE.md), [database checks](tests/test_database.py) and [failure recovery](scripts/recovery.py)

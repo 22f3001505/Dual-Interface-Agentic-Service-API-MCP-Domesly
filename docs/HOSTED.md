@@ -1,6 +1,6 @@
 # Testing the Vercel deployment
 
-The [public service index](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/) lists the paths, release and readiness probes. Use only synthetic data. The public installation uses the deterministic demo planner. See the [agent guide](AGENT.md) for accepted phrases and the separate live-model option.
+[Open the calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/) to try the browser demo. To connect to the hosted backend, open the account menu and paste an operator-issued token. Browser navigation to the root opens the calendar. HTTP clients can retrieve the service index with `Accept: application/json`. Use only synthetic data. The public installation uses the deterministic demo planner. See the [agent guide](AGENT.md) for accepted phrases and the separate live-model option.
 
 | Interface | Public address | Test |
 |---|---|---|
@@ -83,7 +83,7 @@ for role in reader writer agent; do
 done
 ```
 
-5. Run `vercel deploy --prod` from the reviewed checkout. For a custom alias set `DOMESLY_PUBLIC_HOST` to its exact hostname. Separate multiple hostnames with commas. Verify all three probes and run the evaluator with the new base URL. The submitted deployment was published through the Vercel CLI. GitHub Actions runs verification on pushes and pull requests. It does not publish to Vercel.
+5. Build the frontend with `npm --prefix frontend ci` and `npm --prefix frontend run build` using Node.js 22.12 or newer. Include `frontend/dist/` in the deployment alongside the Python files. To keep developer files out of the upload, stage only `app/` Python sources, `index.py`, `pyproject.toml`, `uv.lock`, `vercel.json` and `frontend/dist/` in a clean directory and link that directory to the intended Vercel project. Run `vercel deploy --prod` from the staging directory. For a custom alias set `DOMESLY_PUBLIC_HOST` to its exact hostname. Separate multiple hostnames with commas. Verify all three probes and run the evaluator with the new base URL. The submitted deployment was published through the Vercel CLI. GitHub Actions runs verification on pushes and pull requests. It does not publish to Vercel.
 
 ## Deployment boundaries
 

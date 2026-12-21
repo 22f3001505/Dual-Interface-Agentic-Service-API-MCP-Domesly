@@ -19,3 +19,7 @@ htmlcov/
 .domesly/
 events.db
 events.db-*
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/

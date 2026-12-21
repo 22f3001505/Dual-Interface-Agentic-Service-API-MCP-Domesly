@@ -1,0 +1,105 @@
+import { expect, test } from '@playwright/test'
+
+test.use({ timezoneId: 'Asia/Kolkata' })
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2030-03-04T08:00:00+05:30'))
+  await page.goto('/app/')
+})
+
+test('assistant requires the matching proposal and shows the resulting steps', async ({ page }) => {
+  const assistant = page.getByRole('complementary', { name: 'Scheduling assistant' })
+  await assistant.getByRole('button', { name: 'Book a meeting' }).click()
+  const confirm = assistant.getByRole('button', { name: 'Confirm' })
+  await expect(confirm).toBeVisible()
+  const appointment = page.getByRole('button', { name: /^Meeting with Priya,/ })
+  await expect(appointment).toHaveCount(0)
+  await confirm.click()
+  await expect(appointment).toBeVisible()
+  const prompt = page.getByLabel('Ask Domesly')
+  await prompt.fill('Cancel it')
+  await prompt.press('Enter')
+  await assistant.getByRole('button', { name: 'Decline' }).click()
+  await expect(appointment).toBeVisible()
+  await prompt.fill('Cancel it')
+  await prompt.press('Enter')
+  await confirm.click()
+  await expect(appointment).toHaveCount(0)
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await expect(page.getByRole('main')).toContainText('committed')
+  await page.getByRole('button', { name: 'Meetings', exact: true }).click()
+  await page.getByLabel('Meeting status').selectOption('Cancelled')
+  await expect(page.getByRole('main')).toContainText('Meeting with Priya')
+})
+
+test('theme, calendar filters, sidebar dates and navigation', async ({ page }) => {
+  await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)')
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Switch to light mode' })).toBeVisible()
+  const appointments = page.getByRole('region', { name: 'Schedule' })
+  await expect(appointments.getByText('Design review')).toBeVisible()
+  await page.getByText('My meetings', { exact: true }).click()
+  await expect(appointments.getByText('Design review')).toHaveCount(0)
+  await page.getByText('My meetings', { exact: true }).click()
+  await page.getByLabel('Calendar view').selectOption('Month')
+  await page.getByRole('button', { name: 'Show March 5th' }).click()
+  await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
+  await page.getByRole('button', { name: 'Next period' }).click()
+  await expect(page.getByRole('heading', { name: 'Mar 6, 2030' })).toBeVisible()
+  await page.getByText('Today', { exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Mar 4, 2030' })).toBeVisible()
+})
+
+test('live mode stays separate and never submits a booking by shortcut', async ({ page }) => {
+  const token = 'test.' + Buffer.from(JSON.stringify({ sub: 'a' })).toString('base64url') + '.example'
+  const sent: string[] = []
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request()
+    expect(request.headers().authorization).toBe('Bearer ' + token)
+    sent.push(request.method())
+    if (request.url().includes('users?'))
+      return route.fulfill({ json: { users: [{ id: 'a', name: 'Alice', timezone: 'UTC' }] } })
+    return route.fulfill({ json: { appointments: [], next_cursor: null } })
+  })
+  await page.getByLabel('Account and connections').click()
+  await page.getByLabel('Connect to the live API').fill(token)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await expect(page.getByText('Live account')).toBeVisible()
+  await page.getByText('Book a meeting', { exact: true }).click()
+  await expect(page.getByLabel('Ask Domesly')).toHaveValue(/Book a meeting with Priya/)
+  expect(sent).toEqual(['GET', 'GET'])
+  expect(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))).not.toContain(token)
+  await page.reload()
+  await expect(page.getByText('Demo workspace')).toBeVisible()
+})
+
+test('phone navigation, assistant drawer, and partner simulator', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 })
+  await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
+  await page.getByLabel('Calendar view').selectOption('Week')
+  await expect(page.getByRole('region', { name: 'Weekly agenda' })).toContainText('Team sync')
+  await page.getByRole('button', { name: 'Open Monday 4 March' }).click()
+  await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
+  await page.getByLabel('Open assistant').click()
+  await page.getByRole('button', { name: 'Show today’s schedule' }).click()
+  await expect(page.locator('.answer')).toContainText('Team sync')
+  await page.getByLabel('Close assistant').click()
+  await page.route('**/demo/integrations', (route) =>
+    route.fulfill({
+      json: {
+        verified: true,
+        webhook: { accepted: 202, tampered: 401, duplicate: 200 },
+        partner_http: [401, 429, 503, 503, 200],
+        retry_after_respected: true,
+        token_grants: 2,
+        before_redrive: 'dead',
+        after_redrive: 'delivered',
+        delivered_events: 1,
+      },
+    }),
+  )
+  await page.getByRole('button', { name: 'Integrations' }).click()
+  await page.getByText('Run integration test').click()
+  await expect(page.getByText('All checks passed')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+})
