@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 
 const users = ['Alice', 'Rahul', 'Priya'].map((name) => ({ id: name, name, timezone: 'UTC' }))
 const token = 'opaque-test-token'
@@ -293,7 +293,7 @@ test(
   },
 )
 
-test('read-only agent turns leave the loaded calendar intact', async ({ page }) => {
+async function mockEmptyCalendar(page: Page) {
   let reads = 0
   await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[0], users } }))
   await page.route('**/api/v1/appointments?*', (route) => {
@@ -301,6 +301,11 @@ test('read-only agent turns leave the loaded calendar intact', async ({ page }) 
     return route.fulfill({ json: { appointments: [], next_cursor: null } })
   })
   await page.route('**/conversations', (route) => route.fulfill({ json: { id: 'chat' } }))
+  return () => reads
+}
+
+test('read-only agent turns leave the loaded calendar intact', async ({ page }) => {
+  const calendarReads = await mockEmptyCalendar(page)
   await page.route('**/chat/runs', (route) =>
     route.fulfill({
       json: [{ turn_id: 'first', step: 1, event: { status: 'ok', tool: 'list_appointments' } }],
@@ -310,11 +315,11 @@ test('read-only agent turns leave the loaded calendar intact', async ({ page }) 
     route.fulfill({ json: { reply: 'No matching meetings.', turn_id: 'first', status: 'completed' } }),
   )
   await connect(page)
-  await expect.poll(() => reads).toBe(1)
+  await expect.poll(calendarReads).toBe(1)
   await page.getByRole('button', { name: 'Show today’s schedule' }).click()
   await expect(page.locator('summary')).toHaveText('1 agent step')
   await page.getByRole('button', { name: 'Refresh meetings' }).click()
-  await expect.poll(() => reads).toBe(2)
+  await expect.poll(calendarReads).toBe(2)
 })
 
 test('live meeting history fetches the next page only when requested', async ({ page }) => {
@@ -365,14 +370,11 @@ test('live meeting history fetches the next page only when requested', async ({ 
 })
 
 test('a slow activity log cannot block the calendar after a confirmed change', async ({ page }) => {
-  let reads = 0
-  await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[0], users } }))
-  await page.route('**/api/v1/appointments?*', (route) => {
-    reads++
-    return route.fulfill({ json: { appointments: [], next_cursor: null } })
+  const calendarReads = await mockEmptyCalendar(page)
+  const pending: Route[] = []
+  await page.route('**/chat/runs', (route) => {
+    pending.push(route)
   })
-  await page.route('**/conversations', (route) => route.fulfill({ json: { id: 'chat' } }))
-  await page.route('**/chat/runs', async () => {})
   await page.route('**/chat/messages', (route) =>
     route.fulfill({
       json: route.request().postDataJSON().proposal_id
@@ -381,11 +383,17 @@ test('a slow activity log cannot block the calendar after a confirmed change', a
     }),
   )
   await connect(page)
-  await expect.poll(() => reads).toBe(1)
+  await expect.poll(calendarReads).toBe(1)
   const input = page.getByLabel('Ask Domesly')
   await input.fill('Book a meeting tomorrow at 10 AM')
   await input.press('Enter')
   await page.getByRole('button', { name: 'Confirm' }).click()
   await expect(page.locator('.answer p').last()).toHaveText('Meeting booked')
-  await expect.poll(() => reads, { timeout: 1200 }).toBe(2)
+  try {
+    await expect.poll(calendarReads, { timeout: 1200 }).toBe(2)
+    await expect.poll(() => pending.length).toBe(2)
+  } finally {
+    // Release both intercepted activity requests before the browser removes the routes.
+    await Promise.all(pending.map((route) => route.fulfill({ json: [] })))
+  }
 })
