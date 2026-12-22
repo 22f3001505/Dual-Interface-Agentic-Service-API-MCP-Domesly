@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import type { Reply, Service, Step } from './types'
+import type { Meeting, Reply, Service, Step } from './types'
 
 // A ribbon of closed curves, with no raster image or third-party assets.
 function Ribbon() {
@@ -38,26 +38,85 @@ function Ribbon() {
   )
 }
 
-const suggestions = [
-  { icon: CalendarDays, label: 'Show today’s schedule', prompt: 'List my meetings today.' },
-  { icon: Clock3, label: 'Check availability', prompt: 'Is Rahul free tomorrow at 3 PM?' },
-  {
-    icon: CalendarClock,
-    label: 'Book a meeting',
-    prompt: 'Book a meeting with Priya tomorrow at 10 AM for 30 minutes.',
-  },
-]
+function suggestions({ users, me }: Service) {
+  const guests = users.filter((user) => user.id !== me.id && user.name !== me.name)
+  const guest = (preferred: string) =>
+    guests.find((user) => user.name === preferred)?.name ??
+    guests.find((user) => /^\p{L}+$/u.test(user.name))?.name
+  const check = guest('Rahul')
+  const invite = guest('Priya')
+  return [
+    { icon: CalendarDays, label: 'Show today’s schedule', prompt: 'List my meetings today.' },
+    {
+      icon: Clock3,
+      label: 'Check availability',
+      prompt: `${check ? 'Is ' + check : 'Am I'} free tomorrow at 3 PM?`,
+    },
+    {
+      icon: CalendarClock,
+      label: 'Book a meeting',
+      prompt: `Book a meeting${invite ? ' with ' + invite : ''} tomorrow at 10 AM for 30 minutes.`,
+    },
+  ]
+}
 
-type Exchange = { question: string; response?: Reply; steps?: Step[]; error?: string; proposal?: string }
+type Exchange = {
+  key: string
+  question: string
+  proposal?: string
+  response?: Reply
+  steps?: Step[]
+  error?: string
+}
 type Props = {
   service: Service
   open: boolean
+  modalOpen: boolean
   close: () => void
-  onAnswer: (prompt: string) => void
+  onAnswer: () => void
+  showMeeting: (item: Meeting) => void
   record: (steps: Step[]) => void
 }
 
-export function Assistant({ service, open, close, onAnswer, record }: Props) {
+// Open only a verified ID from a committed step. Always read the current
+// version, since the original message might describe an older appointment.
+function MeetingLink({
+  service,
+  showMeeting,
+  steps,
+}: Pick<Props, 'service' | 'showMeeting'> & { steps: Step[] }) {
+  const id = steps.find((s) => s.event.status === 'committed')?.event.result?.id
+  const lookup = useRef<AbortController | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => () => lookup.current?.abort(), [])
+  if (!id) return null
+  async function view(id: string) {
+    const controller = new AbortController()
+    lookup.current = controller
+    setError('')
+    setLoading(true)
+    try {
+      const item = await service.get(id, controller.signal)
+      if (!controller.signal.aborted) showMeeting(item)
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Could not open the meeting.')
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }
+  return (
+    <div className="decision">
+      <button disabled={loading} onClick={() => void view(id)}>
+        <CalendarDays size={15} />
+        {loading ? 'Opening…' : 'View meeting'}
+      </button>
+      {error && <small role="alert">{error}</small>}
+    </div>
+  )
+}
+
+export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeting, record }: Props) {
   const [id, setId] = useState('')
   const [thread, setThread] = useState<Exchange[]>([])
   const [text, setText] = useState('')
@@ -78,35 +137,44 @@ export function Assistant({ service, open, close, onAnswer, record }: Props) {
     input.current?.focus()
   }
 
-  async function send(message: string, proposal?: string) {
+  function update(key: string, patch: Partial<Exchange>) {
+    setThread((rows) => rows.map((row) => (row.key === key ? { ...row, ...patch } : row)))
+  }
+  async function loadSteps(cid: string, key: string, turn: string) {
+    try {
+      const steps = (await service.runs(cid)).filter((s) => s.turn_id === turn)
+      if (!steps.length) return
+      update(key, { steps })
+      record(steps)
+    } catch {
+      /* A trace outage must not block a new turn or make a successful write retryable. */
+    }
+  }
+
+  async function send(message: string, proposal?: string, retryKey?: string) {
     const question = message.trim()
     if (busy || !question) return
-    const entry = { question, proposal }
+    if (retryKey && (!latest?.error || latest.key !== retryKey)) return
+    const entry = { question, proposal, key: retryKey ?? crypto.randomUUID() }
     setBusy(true)
-    setThread([...thread, entry])
-    setText('')
+    setThread((rows) => [...(retryKey ? rows.slice(0, -1) : rows), entry])
+    if (!retryKey) setText('')
+    let cid = id
+    let response: Reply
     try {
-      const cid = id || (await service.start())
+      cid ||= await service.start()
       setId(cid)
-      const response = await service.send(cid, question, proposal)
-      setThread([...thread, { ...entry, response }])
-      onAnswer(question)
-      try {
-        const steps = (await service.runs(cid)).filter((s) => s.turn_id === response.turn_id)
-        setThread([...thread, { ...entry, response, steps }])
-        record(steps)
-      } catch {
-        /* A trace outage must not turn a completed write into a retry. */
-      }
+      response = await service.send(cid, question, proposal, entry.key)
     } catch (e) {
-      setThread([
-        ...thread,
-        { ...entry, error: e instanceof Error ? e.message : 'Could not reach the assistant.' },
-      ])
+      update(entry.key, { error: e instanceof Error ? e.message : 'Could not reach the assistant.' })
+      return
     } finally {
       setBusy(false)
       if (window.innerWidth >= 800) input.current?.focus()
     }
+    update(entry.key, { response })
+    if (!response.proposal_id) onAnswer()
+    void loadSteps(cid, entry.key, response.turn_id)
   }
   function submit() {
     const decision = /^(yes|no|confirm|decline)[.!]?$/i.test(text.trim())
@@ -143,7 +211,7 @@ export function Assistant({ service, open, close, onAnswer, record }: Props) {
             </p>
           </div>
           <div className="suggestions">
-            {suggestions.map(({ icon: Icon, label, prompt }) => (
+            {suggestions(service).map(({ icon: Icon, label, prompt }) => (
               <button
                 key={label}
                 onClick={() => {
@@ -163,15 +231,21 @@ export function Assistant({ service, open, close, onAnswer, record }: Props) {
         </div>
       ) : (
         <div className="chat-log" ref={bottom} aria-live="polite">
-          {thread.map(({ question, response, error, steps, proposal }, index) => (
-            <div className="exchange" key={index}>
+          {thread.map(({ key, question, response, error, steps, proposal }, index) => (
+            <div className="exchange" key={key}>
               <div className="question">{question}</div>
               {error ? (
                 <div role="alert">
                   {error}{' '}
-                  <button className="under" onClick={() => void send(question, proposal)} disabled={busy}>
-                    Retry
-                  </button>
+                  {index === thread.length - 1 && (
+                    <button
+                      className="under"
+                      onClick={() => void send(question, proposal, key)}
+                      disabled={busy}
+                    >
+                      Retry
+                    </button>
+                  )}
                 </div>
               ) : response ? (
                 <div className="answer">
@@ -190,6 +264,9 @@ export function Assistant({ service, open, close, onAnswer, record }: Props) {
                         Decline
                       </button>
                     </div>
+                  )}
+                  {open && !modalOpen && steps && (
+                    <MeetingLink service={service} showMeeting={showMeeting} steps={steps} />
                   )}
                   {steps && steps.length > 0 && (
                     <details>

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { addDays, addMinutes, differenceInMinutes, format, isSameDay } from 'date-fns'
+import { addMinutes, differenceInMinutes, format } from 'date-fns'
 import {
   ArrowLeft,
   CalendarDays,
@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import type { DialogProps, GuestRole, HistoryEntry, Meeting, Service, Slot, User } from './types'
-import { dateKey, zone } from './dates'
+import { dateKey, detailedTimeRange, repeatedTime, zone } from './dates'
 import './meeting.css'
 
 const localTime = (date: Date) => format(date, 'HH:mm')
@@ -30,17 +30,11 @@ const initials = (name: string) =>
 type Panel = 'create' | 'details' | 'move' | 'guests' | 'history' | 'cancel'
 type MemberChange = (action: 'add' | 'remove' | 'update', id: string, role?: GuestRole) => void
 
-function timeSummary(start: Date, end: Date) {
-  return format(start, 'h:mm a') + ' – ' + format(end, isSameDay(start, end) ? 'h:mm a' : 'MMM d, h:mm a')
-}
-
 function validateStart(start: Date, date: string, time: string) {
   if (isNaN(start.getTime()) || dateKey(start) !== date || localTime(start) !== time)
     throw new Error('Choose a valid date and time in your time zone.')
   if (start.getTime() <= Date.now()) throw new Error('Choose a future start time.')
-  // Local inputs have no offset. Do not guess which occurrence of a repeated hour was intended.
-  const offset = addDays(start, 1).getTimezoneOffset() - start.getTimezoneOffset()
-  if (offset > 0 && localTime(addMinutes(start, offset)) === time)
+  if (repeatedTime(start))
     throw new Error('That time occurs twice due to a clock change. Choose another time.')
 }
 
@@ -173,7 +167,7 @@ function ScheduleForm({
         <div className="md-zone">
           <Globe2 size={14} />
           {zone.replaceAll('_', ' ')}
-          {end && <span>{timeSummary(start, end)}</span>}
+          {end && <span>{detailedTimeRange(start, end)}</span>}
         </div>
         {!item && candidates.length > 0 && (
           <div className="md-guest-options" role="group" aria-label="Guests">
@@ -464,7 +458,7 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
               </div>
               <div>
                 <Clock3 size={16} />
-                {timeSummary(start, new Date(item.end_at))}
+                {detailedTimeRange(start, new Date(item.end_at))}
               </div>
               <div>
                 <Globe2 size={16} />
@@ -563,7 +557,7 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
         )}
         {panel === 'history' && <ChangeList events={history} service={service} />}
         {busy && (
-          <div className="md-loading" role="status">
+          <div className="md-loading" aria-live="polite">
             <LoaderCircle size={15} />
             Working…
           </div>

@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from datetime import UTC, timedelta
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import BigInteger, RowMapping, delete, func, insert, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import ARRAY, TSTZRANGE, Range
@@ -26,9 +26,27 @@ from app.tables import (
 from app.tables import participant_slots as slots
 
 
+class StoredDataError(Exception):
+    """A database record cannot be presented to the caller safely."""
+
+
 async def known_users(conn: AsyncConnection, ids: set[UUID]) -> bool:
     stmt = select(users.c.id).where(users.c.id.in_(sorted(ids))).limit(len(ids))
     return len((await conn.execute(stmt)).all()) == len(ids)
+
+
+async def workspace(conn: AsyncConnection, actor: UUID) -> s.Workspace:
+    # Keep the caller on the first page even if their name sorts last.
+    stmt = (
+        select(users)
+        .order_by((users.c.id == actor).desc(), users.c.name, users.c.id)
+        .limit(s.DIRECTORY_LIMIT)
+    )
+    rows = (await conn.execute(stmt)).mappings()
+    people = [s.User.model_validate(row) for row in rows]
+    if not people or people[0].id != actor:
+        raise StoredDataError("Missing directory entry for authenticated user")
+    return s.Workspace(me=people[0], users=people)
 
 
 async def find_users(conn: AsyncConnection, query: str) -> s.Users:
@@ -38,7 +56,7 @@ async def find_users(conn: AsyncConnection, query: str) -> s.Users:
         select(users)
         .where(users.c.name.ilike(f"%{term}%", escape="!"))
         .order_by(users.c.name, users.c.id)
-        .limit(25)
+        .limit(s.DIRECTORY_LIMIT)
     )
     rows = (await conn.execute(stmt)).mappings()
     return s.Users(users=[s.User.model_validate(row) for row in rows])
@@ -78,10 +96,14 @@ async def _hydrate(conn: AsyncConnection, rows: Sequence[RowMapping]) -> list[s.
         )
     result = []
     for row in rows:
-        zone = ZoneInfo(row["timezone"])
         data = dict(row)
-        for field in ("start_at", "end_at"):
-            data[field] = data[field].astimezone(zone)
+        try:
+            zone = ZoneInfo(row["timezone"])
+            for field in ("start_at", "end_at"):
+                data[field] = data[field].astimezone(zone)
+        except (ZoneInfoNotFoundError, ValueError, OverflowError) as exc:
+            # A stored zone can disappear after an environment or tzdata change.
+            raise StoredDataError("Unable to convert stored appointment time") from exc
         attendees = sorted(grouped[row["id"]], key=lambda member: member.role != "organizer")
         result.append(s.Appointment(**data, members=attendees))
     return result

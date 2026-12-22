@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import PROJECT_TITLE
+from app.integrations import unique_fields
 from app.integrations.queue import DeliveryQueue, EventConflict, QueueFull
 
 PATH = "/webhooks/calendar"
@@ -45,13 +46,6 @@ def signature(secret: bytes, timestamp: str, raw: bytes) -> str:
     return "v1=" + digest.hex()
 
 
-def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("Duplicate field")
-    return obj
-
-
 async def _read(request: Request, secret: bytes) -> tuple[CalendarEvent, bytes]:
     timestamps = request.headers.getlist("x-calendar-timestamp")
     signatures = request.headers.getlist("x-calendar-signature")
@@ -62,7 +56,8 @@ async def _read(request: Request, secret: bytes) -> tuple[CalendarEvent, bytes]:
         and abs(int(time.time()) - int(timestamps[0])) <= MAX_AGE
     ):
         raise HTTPException(401, "Invalid webhook signature")
-    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+    types = request.headers.getlist("content-type")
+    if len(types) != 1 or types[0].split(";")[0].strip().lower() != "application/json":
         raise HTTPException(415, "Expected JSON")
     body = bytearray()
     async for chunk in request.stream():
@@ -70,10 +65,14 @@ async def _read(request: Request, secret: bytes) -> tuple[CalendarEvent, bytes]:
             raise HTTPException(413, "Event too large")
         body.extend(chunk)
     raw = bytes(body)
-    if not hmac.compare_digest(signature(secret, timestamps[0], raw), signatures[0]):
+    if abs(int(time.time()) - int(timestamps[0])) > MAX_AGE or not hmac.compare_digest(
+        signature(secret, timestamps[0], raw), signatures[0]
+    ):
         raise HTTPException(401, "Invalid webhook signature")
     try:
-        event = CalendarEvent.model_validate(json.loads(raw.decode(), object_pairs_hook=_unique))
+        event = CalendarEvent.model_validate(
+            json.loads(raw.decode(), object_pairs_hook=unique_fields)
+        )
     except (ValueError, RecursionError) as exc:
         raise HTTPException(422, "Invalid calendar event") from exc
     return event, raw

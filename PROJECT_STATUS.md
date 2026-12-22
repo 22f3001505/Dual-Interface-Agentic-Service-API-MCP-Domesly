@@ -1,8 +1,8 @@
-# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.6.0
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.7.0
 
 ## Submission checklist
 
-- [x] [Black-and-white calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/) with [local setup](README.md#run-the-frontend-locally) and [browser tests](frontend/e2e/meeting.spec.ts)
+- [x] [Black-and-white calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/) with [local setup](README.md#run-the-frontend-locally) and [connected browser test](frontend/e2e/connected.spec.ts)
 - [x] [Public repository](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly) with [setup and upgrade instructions](README.md)
 - [x] [Docker Compose](docker-compose.yml) for PostgreSQL, migrations, REST, MCP and the agent, with an [environment template](.env.example)
 - [x] [End-to-end evaluator](scripts/evaluate.py), [restart demo](docs/DEMO_GUIDE.md), [database checks](tests/test_database.py) and [failure recovery](scripts/recovery.py)
@@ -15,4 +15,4 @@
 
 The demo uses four synthetic identities and a limited [English grammar](docs/AGENT.md). Live mode requires a configured model and user confirmation for writes. A scheduling change without a saved receipt may require the next authenticated message to reconcile its outcome.
 
-Before using real customer data, replace the demo directory, establish revocation and retention procedures, and test backup restoration and sustained load. See [security controls](docs/SECURITY.md) and [hosted limitations](docs/HOSTED.md#deployment-boundaries).
+Before using real customer data, replace the demo directory, establish revocation and retention procedures, and test hosted backup restoration and sustained load. The local recovery drill restores a separate database on the same disposable PostgreSQL cluster. See [security controls](docs/SECURITY.md) and [hosted limitations](docs/HOSTED.md#deployment-boundaries).

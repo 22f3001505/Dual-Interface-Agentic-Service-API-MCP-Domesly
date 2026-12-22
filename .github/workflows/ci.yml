@@ -32,9 +32,8 @@ jobs:
       - run: uv run --frozen ruff format --check .
       - run: uv run --frozen mypy app scripts
       - run: uv run --frozen pip-audit --local --progress-spinner off
-      - run: scripts/check.sh
-      - name: Run Chromium browser tests
+      - name: Install Chromium
         working-directory: frontend
-        run: |
-          npx playwright install --with-deps chromium
-          npm run e2e
+        run: npx playwright install --with-deps chromium
+      - name: Verify API, MCP, agent and browser against disposable PostgreSQL
+        run: DOMESLY_BROWSER_INTEGRATION=1 scripts/check.sh

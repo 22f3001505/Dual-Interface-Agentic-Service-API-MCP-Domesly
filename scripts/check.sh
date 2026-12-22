@@ -78,6 +78,12 @@ DOMESLY_TOKEN="$(docker compose run --rm -T --no-deps bootstrap token Alice)" \
         --api-url "http://127.0.0.1:$API_PORT" \
         --mcp-url "http://127.0.0.1:$MCP_PORT" \
         --agent-url "http://127.0.0.1:$AGENT_PORT"
+if [ "${DOMESLY_BROWSER_INTEGRATION:-0}" = 1 ]; then
+    reset_test_budgets
+    DOMESLY_BROWSER_TOKEN="$(docker compose run --rm -T --no-deps bootstrap token Alice)" \
+        npm --prefix frontend run e2e
+    reset_test_budgets
+fi
 python scripts/demo.py --restart
 python scripts/recovery.py
 if [ "${DOMESLY_LOAD_SECONDS:-0}" -gt 0 ]; then

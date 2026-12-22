@@ -44,7 +44,7 @@ Discovery and tool calls use one SDK session and one HTTP pool per actor and tur
 
 ## 9 · Precompute protocol contracts and separate readiness probes
 
-Build all 13 MCP definitions once per MCP process. Each discovery receives a deep copy so a caller or SDK cache cannot modify a later response. The adapter checks the success or failure envelope and validates successful payloads with the compiled Pydantic model that defines each output schema. It serializes the validated values to both text and structured content. Contract tests check both encodings against the advertised schema. This avoids walking the full schema in Python on the event loop for every calendar page.
+Build all MCP definitions once per MCP process. Each discovery receives a deep copy so a caller or SDK cache cannot modify a later response. The adapter checks the success or failure envelope and validates successful payloads with the compiled Pydantic model that defines each output schema. It serializes the validated values to both text and structured content. Contract tests check both encodings against the advertised schema. This avoids walking the full schema in Python on the event loop for every calendar page.
 
 The shared HTTP factory accepts a readiness function. The scheduler checks both database roles concurrently. Only the agent imports the planning and MCP client dependencies and probes the model catalog. An overall three-second deadline leaves time for the Docker health client to receive an unavailable response.
 

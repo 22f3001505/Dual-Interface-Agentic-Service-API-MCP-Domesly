@@ -73,7 +73,8 @@ def engine(role: Role) -> AsyncEngine:
 
 
 async def ready(role: Role) -> bool:
-    with suppress(SQLAlchemyError, OSError):
+    # Invalid host or port settings can fail before a pool is constructed.
+    with suppress(SQLAlchemyError, OSError, ValueError):
         async with engine(role).begin() as conn:
             row = await conn.exec_driver_sql(
                 PROBES[role], {"role": role, "revision": SCHEMA_VERSION}

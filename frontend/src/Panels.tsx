@@ -33,21 +33,29 @@ export function Account({
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const attempt = useRef<AbortController | null>(null)
   useEffect(() => {
     const node = ref.current!
     node.showModal()
-    return () => node.close()
+    return () => {
+      attempt.current?.abort()
+      node.close()
+    }
   }, [])
   async function login() {
+    if (attempt.current) return
+    const controller = new AbortController()
+    attempt.current = controller
     setPending(true)
     setError('')
     try {
-      const api = await connect(input.current!.value)
-      useService(api)
+      const api = await connect(input.current!.value, controller.signal)
+      if (!controller.signal.aborted && ref.current?.open) useService(api)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not connect.')
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Could not connect.')
     } finally {
-      setPending(false)
+      attempt.current = null
+      if (!controller.signal.aborted) setPending(false)
     }
   }
   const live = service.mode === 'live'
@@ -102,6 +110,7 @@ export function Account({
                 type="password"
                 autoComplete="off"
                 required
+                disabled={pending}
                 ref={input}
               />
               {error && <p role="alert">{error}</p>}

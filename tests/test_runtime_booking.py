@@ -264,6 +264,16 @@ async def test_live_preview_preserves_literal_requested_title():
     assert request.state["pending_action"]["arguments"]["title"] == "Budget"
 
 
+async def test_quoted_title_preserves_internal_spaces_after_clarification():
+    title = "Sales   sync"
+    first = turn(f'Please   book a meeting titled "{title}"   tomorrow.')
+    assert await Stub().agent().execute(first) == QUESTIONS["date_time"]
+    second = turn("10 AM", ConversationState.model_validate(first.state).as_data())
+    client = Stub(ok({"available": True}), ok({**PERSONAL, "title": title}))
+    assert "Meeting booked" in await client.agent().execute(second)
+    assert client.calls[-1].arguments["title"] == title
+
+
 @pytest.mark.parametrize(
     "message", ["Book a meeting tomorrow at 3:30", "Book a meeting at 3:30 tomorrow"]
 )

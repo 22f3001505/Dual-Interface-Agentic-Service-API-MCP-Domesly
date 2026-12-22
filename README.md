@@ -1,12 +1,12 @@
 # Dual Interface Agentic Service (API & MCP, (Domesly))
 
-The service schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 13 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
+The service schedules appointments through a REST API, a Model Context Protocol server and a conversational agent. REST and MCP expose the same 14 operations. The agent discovers tools over Streamable HTTP and checks their results before reporting a change.
 
 ## [Open the Domesly calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/)
 
-Try **Book a meeting** in the assistant, confirm the proposed time, then open **Activity** to inspect the steps. Select a calendar entry to see attendees and history. **Meetings** lets you search by title or guest. **Integrations** runs the isolated partner simulation. Use the moon or sun icon to switch themes.
+Try **Book a meeting** in the assistant, confirm the proposed time, then open **Activity** to inspect the steps. Select a calendar entry or use **View meeting** after a confirmed change to see current attendees and history. **Meetings** lets you search by title or guest. **Integrations** runs the isolated partner simulation. Use the moon or sun icon to switch themes.
 
-The initial **Demo workspace** uses sample data, a limited in-browser assistant and local storage. It works without a token. Open the account menu to reset the samples or connect to the real REST and agent services with a [short-lived token](docs/HOSTED.md#for-reviewers). Connected operations use the selected environment’s shared synthetic calendars. The browser keeps the token in memory until disconnect or reload. Chat context in the UI lasts for the current session. A connected demo planner can commit a booking immediately when you send a message. The UI presents confirmation buttons when the server returns a proposal.
+The initial **Demo workspace** uses sample data, a limited in-browser assistant and local storage. For new bookings, use today or tomorrow, a local time with AM or PM, and double quotes around a custom title. Use the calendar form for other dates. It works without a token. Open the account menu to reset the samples or connect to the real REST and agent services with a [short-lived token](docs/HOSTED.md#for-reviewers). Connected operations use the selected environment’s shared synthetic calendars. The API supplies the signed-in profile and up to 25 workspace members through the authenticated [workspace endpoint](docs/INTERFACES.md). The browser keeps the token in memory until disconnect or reload. Chat context in the UI lasts for the current session. A connected demo planner can commit a booking immediately when you send a message. The UI presents confirmation buttons when the server returns a proposal.
 
 ## Live testing
 
@@ -65,6 +65,8 @@ npx playwright install chromium
 npm run e2e
 ```
 
+For the same connected browser test as CI, install the frontend dependencies and Chromium above, run `uv sync --locked` at the repository root and use `DOMESLY_BROWSER_INTEGRATION=1 scripts/check.sh`. It issues a disposable Alice token and verifies a REST booking, confirmed agent cancellation through MCP, and the resulting PostgreSQL history. The standalone browser suite needs no running backend.
+
 The build writes `frontend/dist`. The [hosted application](app/hosted.py) serves this directory at `/app/` and redirects browser navigation at `/` there when the bundle exists. For service discovery request `/` with `Accept: application/json`. The separate Docker services work independently of this build.
 
 ## Connect
@@ -113,7 +115,7 @@ The [REST and MCP examples](docs/INTERFACES.md) show how to book over REST and c
 
 Keep your original `.env` and Compose project name. If you used the old default, set `COMPOSE_PROJECT_NAME=domesly` in `.env` before running Compose. Back up PostgreSQL and preserve the database, credential and audit volumes together.
 
-Version 1.6.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
+Version 1.7.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
 
 ```sh
 docker compose stop agent api mcp
@@ -137,7 +139,7 @@ uv run --frozen pip-audit --local --progress-spinner off
 scripts/check.sh
 ```
 
-`scripts/check.sh` creates a disposable Compose project, runs the tests, checks restart and outage recovery, enforces 95% application statement coverage and removes the test stack. Override the default loopback ports 18000–18002 with `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT`. See the [test report](docs/TEST_REPORT.md) for results and benchmark commands.
+`scripts/check.sh` creates a disposable Compose project, runs the tests, checks restart and outage recovery, restores a PostgreSQL dump to a separate temporary database, enforces 95% application statement coverage and removes the test stack. Override the default loopback ports 18000–18002 with `TEST_API_PORT`, `TEST_MCP_PORT` and `TEST_AGENT_PORT`. See the [test report](docs/TEST_REPORT.md) for results and benchmark commands.
 
 ## Scope
 

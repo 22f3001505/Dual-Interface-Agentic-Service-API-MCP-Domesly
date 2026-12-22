@@ -169,3 +169,39 @@ async def test_invalid_limits_and_unavailable_storage(tmp_path: Path):
         await spool.enqueue(uuid4(), bytes(65_537))
     with pytest.raises(sqlite3.OperationalError):
         await spool.enqueue(uuid4(), b"payload")
+
+
+async def test_final_throttle_survives_redrive_and_restart(tmp_path: Path):
+    now = 100.0
+    path = tmp_path / "spool.db"
+    key = uuid4()
+    spool = DeliveryQueue(path, max_attempts=1, clock=lambda: now)
+    client = AsyncMock(spec=PartnerClient)
+    client.deliver.side_effect = [
+        DeliveryError("rate_limited", retryable=True, retry_after=30),
+        None,
+    ]
+    assert await spool.enqueue(key, b"data")
+    assert await spool.run_one(client)
+    assert await spool.status(key) == "dead"
+    assert await spool.redrive(key)
+    spool = DeliveryQueue(path, clock=lambda: now)
+    now = 129.99
+    assert not await spool.run_one(client)
+    now = 130
+    assert await spool.run_one(client)
+    assert await spool.status(key) == "delivered"
+    assert client.deliver.await_count == 2
+
+
+async def test_elapsed_cooldown_does_not_automatically_redrive(tmp_path: Path):
+    now = 100.0
+    spool = DeliveryQueue(tmp_path / "relay.db", max_attempts=1, clock=lambda: now)
+    key = uuid4()
+    client = AsyncMock(spec=PartnerClient)
+    client.deliver.side_effect = DeliveryError("rate_limited", retryable=True, retry_after=2)
+    await spool.enqueue(key, b"data")
+    await spool.run_one(client)
+    now += 3
+    assert not await spool.run_one(client)
+    assert await spool.dead_letters() == [(str(key), "rate_limited")]

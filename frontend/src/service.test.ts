@@ -88,6 +88,65 @@ describe('browser demo', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  test('binds guest edits to the named meeting, independent of focus', async () => {
+    const svc = demo([fixture], users)
+    const other = await svc.book({
+      ...input,
+      title: 'Priya optional review',
+      member_ids: [],
+      start_at: '2030-01-04T15:00:00Z',
+      end_at: '2030-01-04T16:00:00Z',
+    })
+    const id = await svc.start()
+    await svc.send(id, 'Show Planning')
+    expect((await svc.send(id, 'Add Rahul to Missing')).proposal_id).toBeFalsy()
+    const edit = await svc.send(id, 'Add Rahul to Priya optional review')
+    expect(edit.reply).toContain('Rahul as required for “Priya optional review”')
+    await svc.send(id, 'Yes', edit.proposal_id!)
+    const [first, second] = await svc.list(from, to)
+    expect(first.version).toBe(1)
+    expect(second).toMatchObject({ id: other.id, version: 2 })
+    expect(second.members[1]).toMatchObject({ name: 'Rahul', role: 'required' })
+  })
+
+  test('does not silently reinterpret unsupported days, guests, time zones or quoted title words', async () => {
+    const svc = demo([], users)
+    const id = await svc.start()
+    for (const message of [
+      'Book a meeting with Priya at 11 PM next Friday',
+      'Book with Sam tomorrow at 3 PM PST',
+      'Book with Priya at 4 PM and Rahul',
+      'Book it today or tomorrow at 9 AM',
+      'Book with Priya today at 9 AM or 10 AM',
+      'Are Sam and Bob available tomorrow at 10 AM?',
+    ])
+      expect((await svc.send(id, message)).proposal_id).toBeFalsy()
+    const preview = await svc.send(
+      id,
+      'Book a meeting titled "Rahul today at 11 AM" with Priya tomorrow at 10 AM',
+    )
+    expect(preview.proposal_id).toBeTruthy()
+    await svc.send(id, 'yes', preview.proposal_id!)
+    const [item] = await svc.list(from, to)
+    expect(item.title).toBe('Rahul today at 11 AM')
+    expect(item.members.map((m) => m.name)).toEqual(['Alice', 'Priya'])
+    expect(new Date(item.start_at)).toEqual(new Date(2030, 0, 2, 10))
+  })
+
+  test('loads safe records and ignores corrupt demo members and history', async () => {
+    const row = { item: fixture, history: [] }
+    localStorage.setItem(
+      'domesly.demo.v1',
+      JSON.stringify([
+        row,
+        { item: { ...fixture, id: 'bad', members: [null] }, history: [] },
+        { item: { ...fixture, id: 'broken' }, history: [{}] },
+      ]),
+    )
+    const svc = demo([], users)
+    expect(await svc.list(from, to)).toEqual([fixture])
+  })
+
   test('declines unknown guests, expired previews and stale edits', async () => {
     const svc = demo([fixture], users)
     const id = await svc.start()
@@ -104,7 +163,8 @@ describe('browser demo', () => {
 })
 
 describe('live API client', () => {
-  const token = 'header.' + btoa('{"sub":"Alice"}') + '.signature'
+  const token = 'opaque-token'
+  const workspace = { me: users[0], users }
   const enqueue = (...responses: Response[]) => {
     const fetch = vi.fn(async (_path: string, _options: RequestInit) => {
       const response = responses.shift()
@@ -118,13 +178,14 @@ describe('live API client', () => {
 
   test('follows cursors with an unchanged date window and sends versioned edits', async () => {
     const calls = enqueue(
-      body({ users }),
+      body(workspace),
       body({ appointments: [fixture], next_cursor: 'more' }),
       body({ appointments: [], next_cursor: null }),
       body(fixture),
       body(fixture),
     )
     const svc = await connect('Bearer ' + token)
+    expect(calls[0][0]).toBe('/api/v1/workspace')
     expect(svc.me).toEqual(users[0])
     expect(await svc.list(from, to)).toEqual([fixture])
     expect(calls[2][0]).toBe(calls[1][0] + '&cursor=more')
@@ -139,7 +200,7 @@ describe('live API client', () => {
   })
 
   test('reconciles an unavailable booking response by operation ID', async () => {
-    const calls = enqueue(body({ users }), new Response('', { status: 503 }), body({ result: fixture }))
+    const calls = enqueue(body(workspace), new Response('', { status: 503 }), body({ result: fixture }))
     const service = await connect(token)
     expect(await service.book(input)).toEqual(fixture)
     const key = new Headers(calls[1][1].headers).get('Idempotency-Key')
@@ -148,22 +209,55 @@ describe('live API client', () => {
 
   test('retries an uncertain message with identical proposal and idempotency keys', async () => {
     const calls = enqueue(
-      body({ users }),
+      body(workspace),
       body({ id: 'session' }),
       new Response('', { status: 504 }),
       body({ reply: 'Booked' }),
     )
     const service = await connect(token)
     const id = await service.start()
-    await expect(service.send(id, 'yes', 'preview')).rejects.toThrow('Could not confirm')
-    expect((await service.send(id, 'yes', 'preview')).reply).toBe('Booked')
+    const key = crypto.randomUUID()
+    await expect(service.send(id, 'yes', 'preview', key)).rejects.toThrow('Could not confirm')
+    expect((await service.send(id, 'yes', 'preview', key)).reply).toBe('Booked')
     expect(calls[2][0]).toBe('/agent/api/v1/conversations/session/messages')
     expect(calls[2][1].headers).toEqual(calls[3][1].headers)
     expect(JSON.parse(String(calls[3][1].body))).toEqual({ message: 'yes', proposal_id: 'preview' })
   })
 
+  test('detects cursor cycles and non-decreasing meeting history versions', async () => {
+    const calendar = (cursor: string) => body({ appointments: [fixture], next_cursor: cursor })
+    const history = (version: number) => body({ events: [], next_before_version: version })
+    const calls = enqueue(
+      body(workspace),
+      calendar('first'),
+      calendar('second'),
+      calendar('first'),
+      history(8),
+      history(9),
+    )
+    const service = await connect(token)
+    await expect(service.list(from, to)).rejects.toThrow('repeated page')
+    await expect(service.history(fixture)).rejects.toThrow('invalid page')
+    expect(calls).toHaveLength(6)
+  })
+
+  test('a new turn with identical text receives a fresh idempotency key', async () => {
+    const calls = enqueue(body(workspace), new Response('', { status: 504 }), body({ reply: 'Updated' }))
+    const service = await connect(token)
+    await expect(service.send('id', 'Move it')).rejects.toThrow('Could not confirm')
+    await service.send('id', 'Move it')
+    const key = (i: number) => new Headers(calls[i][1].headers).get('Idempotency-Key')
+    expect(key(1)).toBeTruthy()
+    expect(key(2)).not.toBe(key(1))
+  })
+
   test('refuses invalid credentials without falling back to the browser demo', async () => {
     enqueue(new Response('', { status: 401 }))
     await expect(connect(token)).rejects.toThrow('Invalid or expired')
+  })
+
+  test('stays in the current session when a workspace response lacks an identity', async () => {
+    enqueue(body({ users }))
+    await expect(connect(token)).rejects.toThrow('Could not load the live account')
   })
 })

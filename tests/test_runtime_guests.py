@@ -181,6 +181,33 @@ async def test_mixed_missing_and_resolved_guest_cannot_become_a_smaller_booking(
     assert "pending_action" not in request.state and len(client.calls) == 2
 
 
+@pytest.mark.parametrize(
+    "clause,complete",
+    [
+        ("with Rahul and Bob next Friday at 10 AM if available", False),
+        ("with Rahul and Bob tomorrow at 10 AM if available", False),
+        ("with Rahul next Friday at 10 AM", True),
+        ("with Rahul tomorrow at 10 AM if available", True),
+    ],
+)
+async def test_live_planner_must_resolve_the_full_invitation_even_with_conditions(clause, complete):
+    args = {k: MEETING[k] for k in ("start_at", "end_at", "timezone", "title")}
+    if "next Friday" in clause:
+        args["start_at"] = "2030-05-10T10:00:00+05:30"
+        args["end_at"] = "2030-05-10T10:30:00+05:30"
+    request = turn(f"Please book a meeting {clause}.")
+    planner = Script(Action("book_appointment", {**args, "guest_names": ["Rahul"]}))
+    client = Stub(ok({"users": [RAHUL]}), ok({"available": True}))
+    reply = await client.agent(planner).execute(request)
+    if complete:
+        assert "with Rahul" in reply
+        assert request.state["pending_action"]["arguments"]["member_ids"] == [RAHUL["id"]]
+    else:
+        assert reply == QUESTIONS["member"]
+        assert "pending_action" not in request.state
+        assert [call.name for call in client.calls] == ["find_users"]
+
+
 @pytest.mark.parametrize("outcome", ["corrected", "missing", "other_tool"])
 async def test_live_guest_cannot_disappear_between_availability_and_preview(outcome):
     window = {k: MEETING[k] for k in ("start_at", "end_at", "timezone")}

@@ -228,6 +228,8 @@ async def _mutate(
 
 async def _read(conn: AsyncConnection, audit: Audit, args: BaseModel) -> BaseModel:
     actor = audit.actor_id
+    if isinstance(args, s.GetWorkspace):
+        return await repo.workspace(conn, actor)
     if isinstance(args, s.FindUsers):
         return await repo.find_users(conn, args.query)
     if isinstance(args, s.ListAppointments):
@@ -354,7 +356,7 @@ async def execute(
         failure = exc
     except UnsafeRead:
         failure = Rejected(403, "forbidden", "Read prohibited by database policy.")
-    except (SQLAlchemyError, OSError, ValidationError) as exc:
+    except (SQLAlchemyError, OSError, ValidationError, repo.StoredDataError) as exc:
         # Client schema failures were handled above. A malformed stored result
         # cannot verify a committed outcome and must never be returned as success.
         failure = _db_error(exc)

@@ -7,6 +7,6 @@ export default defineConfig({
   webServer: {
     command: 'npm run dev -- --port 5192 --strictPort',
     url: 'http://127.0.0.1:5192/app/',
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: !process.env.CI && process.env.DOMESLY_BROWSER_INTEGRATION !== '1',
   },
 })

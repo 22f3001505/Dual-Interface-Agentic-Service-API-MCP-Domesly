@@ -18,6 +18,7 @@ from pydantic import (
 )
 
 MAX_GUESTS = 20
+DIRECTORY_LIMIT = 25
 MAX_DURATION = timedelta(hours=8)
 # Build once at startup. Reject non-IANA system files and avoid filesystem
 # lookups for misspelled names on the async request path.
@@ -209,6 +210,10 @@ class ListAppointments(Schema):
         return self
 
 
+class GetWorkspace(Schema):
+    """The caller's identity comes exclusively from the authenticated request."""
+
+
 class FindUsers(Schema):
     query: Line = Field(max_length=80)
 
@@ -220,7 +225,17 @@ class User(Schema):
 
 
 class Users(Schema):
-    users: list[User] = Field(max_length=25)
+    users: list[User] = Field(max_length=DIRECTORY_LIMIT)
+
+
+class Workspace(Users):
+    me: User
+
+    @model_validator(mode="after")
+    def valid_directory(self) -> Self:
+        if self.me not in self.users or len({user.id for user in self.users}) != len(self.users):
+            raise ValueError("Workspace must include the caller and list each user once")
+        return self
 
 
 class Member(Schema):
@@ -306,6 +321,7 @@ INPUTS: dict[str, type[BaseModel]] = {
     "list_appointments": ListAppointments,
     "list_meeting_members": ListMembers,
     "check_availability": Availability,
+    "get_workspace": GetWorkspace,
     "find_users": FindUsers,
     "get_operation_status": GetOperation,
     "appointment_history": History,
@@ -322,6 +338,7 @@ OUTPUTS: dict[str, type[BaseModel]] = {
     "list_appointments": Appointments,
     "list_meeting_members": Members,
     "check_availability": Available,
+    "get_workspace": Workspace,
     "find_users": Users,
     "get_operation_status": Operation,
     "appointment_history": Events,

@@ -25,6 +25,7 @@ WRITES = {
     "remove_meeting_member",
 }
 READS = {
+    "get_workspace",
     "get_appointment",
     "list_appointments",
     "check_availability",
@@ -74,6 +75,31 @@ async def test_discovery(mcp_url: str, headers: dict[str, str]) -> None:
             if tool.name in WRITES:
                 assert "operation_id" in tool.inputSchema["required"]
                 assert tool.annotations.idempotentHint
+
+
+async def test_workspace_matches_rest_and_is_scoped_to_the_caller(
+    api_url: str,
+    headers: dict[str, str],
+    other_headers: dict[str, str],
+    mcp_url: str,
+    user_ids: dict[str, str],
+) -> None:
+    async with (
+        connect(mcp_url, headers) as session,
+        httpx.AsyncClient(trust_env=False) as api,
+    ):
+        url = f"{api_url}/workspace"
+        assert (await api.get(url)).status_code == 401
+        first = await api.get(url, headers=headers)
+        assert first.status_code == 200
+        workspace = await call(session, "get_workspace")
+        assert first.json() == workspace
+        assert workspace["me"]["id"] == user_ids["Alice"]
+        assert {user["id"] for user in workspace["users"]} == set(user_ids.values())
+        other = await api.get(url, headers=other_headers)
+        assert other.json()["me"]["id"] == user_ids["Sam"]
+        spoof = await api.get(url, params={"actor_id": user_ids["Sam"]}, headers=headers)
+        assert spoof.status_code == 422
 
 
 async def test_tool_lifecycle_and_rest_replay(
@@ -180,6 +206,7 @@ async def test_tool_lifecycle_and_rest_replay(
     "name,arguments",
     [
         ("get_appointment", {"appointment_id": "untrusted-text"}),
+        ("get_workspace", {"actor_id": "untrusted-text"}),
         ("find_users", {"query": "Sam", "actor_id": "untrusted-text"}),
         ("list_appointments", {"limit": 101}),
         ("list_appointments", {"limit": True}),
@@ -208,7 +235,7 @@ async def test_transport_boundary(mcp_url: str, headers: dict[str, str]) -> None
         )
         assert invalid_origin.status_code == 403
     async with connect(mcp_url, {**headers, "Origin": mcp_url.removesuffix("/mcp")}) as session:
-        assert len((await session.list_tools()).tools) == 13
+        assert len((await session.list_tools()).tools) == len(READS | WRITES)
 
 
 async def test_equal_start_times_page_across_rest_and_mcp_without_leaking_another_calendar(

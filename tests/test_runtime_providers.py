@@ -118,6 +118,7 @@ async def test_live_uses_discovered_tools_and_confirmed_proposal(monkeypatch):
         Action("get_appointment", {"appointment_id": "bogus"}),
         Action("book_appointment", {"organizer_id": str(uuid4())}),
         Action("get_operation_status", {"operation_id": str(uuid4())}),
+        Action("get_workspace"),
     ],
 )
 async def test_model_cannot_forge_tool_calls(proposal):
@@ -228,7 +229,7 @@ async def test_planner_catalog_grows_only_after_a_unique_meeting_is_found():
         "check_availability",
     }
     assert {"get_appointment", "cancel_appointment"} <= set(second.args[1])
-    assert "get_operation_status" not in second.args[1]
+    assert not {"get_operation_status", "get_workspace"}.intersection(second.args[1])
 
 
 @pytest.mark.parametrize(

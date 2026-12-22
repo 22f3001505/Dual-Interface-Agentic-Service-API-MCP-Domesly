@@ -2,7 +2,8 @@
 
 | Requirement | Where implemented | Verification |
 |---|---|---|
-| REST and MCP scheduling | [REST routes](../app/api.py), [MCP server](../app/mcp_server.py), [shared service](../app/scheduling.py) | [Schema parity](../tests/test_interfaces.py), [all 13 tools and cross-interface replay](../tests/test_mcp.py) |
+| Calendar UI and connected agent | [Calendar](../frontend/src/Calendar.tsx), [assistant](../frontend/src/Assistant.tsx), [live API client](../frontend/src/service.ts) | [Connected workflow](../frontend/e2e/connected.spec.ts), [responsive layout](../frontend/e2e/layout.spec.ts), [cross-tab and retry checks](../frontend/e2e/workspace.spec.ts) |
+| REST and MCP scheduling | [REST routes](../app/api.py), [MCP server](../app/mcp_server.py), [shared service](../app/scheduling.py) | [Schema parity](../tests/test_interfaces.py), [all 14 tools and cross-interface replay](../tests/test_mcp.py) |
 | Book, cancel, reschedule and manage members | [Scheduling policies](../app/scheduling.py), [repository](../app/repository.py), [validation](../app/schemas.py) | [REST lifecycle and role changes](../tests/test_rest.py), [MCP lifecycle](../tests/test_mcp.py), [validation](../tests/test_domain.py) |
 | Availability and concurrent scheduling | [Exclusion constraint](../migrations/versions/0001_schema.sql) | [Competing organizers, adjacent slots, rollback and stale versions](../tests/test_rest.py), [simultaneous edits across interfaces](../tests/test_domain_quality.py) and [REST versus MCP guest contention](../tests/test_mcp.py) |
 | Tool discovery and autonomous selection | [Runtime](../app/agent/runtime.py), [MCP client](../app/agent/client.py), [function calling](../app/agent/providers.py) | [Runtime tests](../tests/test_runtime.py), [planner schema tests](../tests/test_runtime_providers.py), [provider contract test](../tests/test_live_contract.py), [real-model smoke](../scripts/live_smoke.py) |

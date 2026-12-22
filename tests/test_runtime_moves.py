@@ -206,3 +206,19 @@ async def test_invalid_minute_prompts_for_complete_time_without_losing_the_conve
     assert await client.agent().execute(request) == QUESTIONS["date_time"]
     assert [call.name for call in client.calls] == ["get_appointment"]
     assert ConversationState.model_validate(request.state).move_draft.minute is None
+
+
+@pytest.mark.parametrize("minute", ["٣٠", "３０", "０５"])
+async def test_localized_clock_survives_move_clarification_and_preview(minute):
+    client = Stub(ok(MEETING), ok(MEETING))
+    planner = Script()
+    first = turn(f"Move it to 3:{minute}", REFERENCE)
+    assert await client.agent(planner).execute(first) == QUESTIONS["clock_period"]
+    saved = ConversationState.model_validate(first.state).as_data()
+    clock = f"15:{int(minute):02d}"
+    second = turn("PM", saved)
+    await client.agent(planner).execute(second)
+    change = second.state["pending_action"]
+    assert change["name"] == "reschedule_appointment"
+    assert change["arguments"]["start_at"] == f"2030-05-07T{clock}:00+05:30"
+    assert [call.name for call in client.calls] == ["get_appointment", "get_appointment"]

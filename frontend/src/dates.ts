@@ -22,9 +22,32 @@ export const monday = (date: Date) => startOfWeek(date, { weekStartsOn: 1 })
 export const isOn = (item: Meeting, day: Date) =>
   new Date(item.start_at) < addDays(startOfDay(day), 1) && new Date(item.end_at) > startOfDay(day)
 
+// Date's local constructor chooses the earlier occurrence of a repeated wall time.
+export function repeatedTime(start: Date) {
+  const shift = addDays(start, 1).getTimezoneOffset() - start.getTimezoneOffset()
+  if (shift <= 0) return false
+  const later = addMinutes(start, shift)
+  return (
+    isSameDay(start, later) &&
+    start.getHours() === later.getHours() &&
+    start.getMinutes() === later.getMinutes()
+  )
+}
+
+export function detailedTimeRange(start: Date, end: Date) {
+  const offset = start.getTimezoneOffset() === end.getTimezoneOffset() ? '' : ' xxx'
+  return (
+    format(start, 'h:mm a' + offset) +
+    ' – ' +
+    format(end, (isSameDay(start, end) ? '' : 'MMM d, ') + 'h:mm a' + offset)
+  )
+}
+
 export function timeRange(item: Meeting) {
   const start = new Date(item.start_at),
     end = new Date(item.end_at)
+  if (!isSameDay(start, end) || start.getTimezoneOffset() !== end.getTimezoneOffset())
+    return detailedTimeRange(start, end)
   const clock = (d: Date) => format(d, d.getMinutes() ? 'h:mm' : 'h')
   const same = format(start, 'a') === format(end, 'a')
   return clock(start) + (same ? '' : format(start, ' a')) + ' – ' + clock(end) + format(end, ' a')

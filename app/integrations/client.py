@@ -12,6 +12,8 @@ from uuid import UUID
 
 import httpx
 
+from app.integrations import unique_fields
+
 _MAX_GRANT_BYTES = 16_384
 _MAX_DELAY = 2**31
 
@@ -70,7 +72,7 @@ async def _parse_grant(response: httpx.Response, started: float) -> _Access:
             raise invalid
         body.extend(chunk)
     try:
-        grant = json.loads(body)
+        grant = json.loads(body.decode(), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError):
         raise invalid from None
     if not isinstance(grant, dict) or str(grant.get("token_type")).lower() != "bearer":

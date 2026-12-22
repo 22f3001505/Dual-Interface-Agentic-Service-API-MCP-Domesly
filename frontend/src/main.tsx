@@ -84,6 +84,7 @@ function Shell({
   const [page, setPage] = useState<Tab>('Calendar')
   const [now, setNow] = useState(() => new Date())
   const [date, setDate] = useState(now)
+  const [reveal, setReveal] = useState<Date>()
   const [view, setView] = useState<View>(() => (narrow() ? 'Day' : visibleView(now, 'Work week')))
   const [small, setSmall] = useState(narrow)
   const [left, setLeft] = useState(false)
@@ -99,6 +100,16 @@ function Shell({
   const [notice, setNotice] = useState('')
   const [steps, setSteps] = useState<Step[]>([])
   const [actions, setActions] = useState<RecordItem[]>([])
+  const drawer = left ? 'sidebar' : small && assistant ? 'assistant' : undefined
+  useEffect(() => {
+    if (!drawer) return
+    const trigger = drawer === 'assistant' ? '.open-chat' : '.side-toggle'
+    const close = document.querySelector<HTMLButtonElement>(
+      drawer === 'assistant' ? '.assistant-head .bare:last-child' : '.drawer-header .bare',
+    )
+    close?.focus()
+    return () => document.querySelector<HTMLButtonElement>(trigger)?.focus()
+  }, [drawer])
   const lastDate = useRef(dateKey(now))
   const days = viewDays(date, view)
   const monthKey = format(date, 'yyyy-MM')
@@ -109,6 +120,7 @@ function Shell({
     if (small) setAssistant(false)
   }
   const move = (d: Date) => {
+    setReveal(undefined)
     setDate(d)
     setView((v) => visibleView(d, v))
   }
@@ -130,6 +142,7 @@ function Shell({
   useEffect(() => {
     const onResize = () => {
       const next = narrow()
+      if (window.innerWidth >= 1180) setLeft(false)
       if (next !== small) {
         setSmall(next)
         setAssistant(!next)
@@ -166,27 +179,34 @@ function Shell({
     document.title = page + ' · Domesly'
   }, [page])
   useEffect(() => {
-    let ignore = false
+    if (service.mode !== 'demo') return
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'domesly.demo.v1' || event.key === null) setCounter((v) => v + 1)
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [service])
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     setLoading(true)
     setError('')
     const start = new Date(base)
     service
-      .list(monday(start), addDays(addMonths(start, 1), 7))
+      .list(monday(start), addDays(addMonths(start, 1), 7), signal)
       .then((items) => {
-        if (!ignore) setEntries(items.sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at)))
+        if (!signal.aborted) setEntries(items.sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at)))
       })
       .catch((e) => {
-        if (!ignore) {
+        if (!signal.aborted) {
           setEntries([])
           setError(e.message || 'Could not load appointments.')
         }
       })
       .finally(() => {
-        if (!ignore) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
-    return () => {
-      ignore = true
-    }
+    return () => controller.abort()
   }, [base, service, counter])
   useEffect(() => {
     if (!notice) return
@@ -200,6 +220,7 @@ function Shell({
         closeDrawer()
         return
       }
+      if (drawer) return
       if (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable]')) return
       if (e.key.toLowerCase() === 'c') {
         e.preventDefault()
@@ -239,6 +260,7 @@ function Shell({
     setNotice(message)
     if (!cancelled) {
       move(new Date(item.start_at))
+      setReveal(new Date(item.start_at))
       setFilters((f) => ({ ...f, mine: true }))
     }
     refresh()
@@ -264,15 +286,22 @@ function Shell({
     me: service.me.id,
     open,
     now,
+    reveal,
     changeView: (v: View) => {
+      setReveal(undefined)
       if (v === 'Work week' && [0, 6].includes(date.getDay())) setDate(monday(date))
       setView(v)
     },
   }
+  const quickCreate = (
+    <button className="quick-create" aria-label="New meeting" title="New meeting" onClick={newMeeting}>
+      <Plus size={21} />
+    </button>
+  )
   const zoneText = zone === 'Asia/Calcutta' ? 'Kolkata' : zone.replaceAll('_', ' ').split('/').at(-1)
   return (
-    <div className="shell" data-assistant={assistant}>
-      <header className="top">
+    <div className="shell">
+      <header className="top" inert={!!drawer}>
         <button className="bare side-toggle" aria-label="Open sidebar" onClick={() => setLeft(true)}>
           {small ? <Menu /> : <PanelLeft />}
         </button>
@@ -281,6 +310,7 @@ function Shell({
           {nav}
         </nav>
         <div className="utilities">
+          {!small && quickCreate}
           <button
             className="bare sync"
             title="Refresh meetings"
@@ -310,9 +340,12 @@ function Shell({
           <div className="rule" />
           <button className="user" aria-label="Account and connections" onClick={() => setProfile(true)}>
             <span className="avatar">{service.me.name[0]}</span>
-            <span>
+            <span className="user-info">
               <b>{service.me.name}</b>
               <small>{service.mode === 'live' ? 'Live account' : 'Demo workspace'}</small>
+            </span>
+            <span className="compact-mode" data-live={service.mode === 'live'}>
+              {service.mode === 'live' ? 'Live' : 'Demo'}
             </span>
             <ChevronDown size={15} />
           </button>
@@ -320,7 +353,7 @@ function Shell({
       </header>
       <div className="body">
         {(left || (small && assistant)) && (
-          <button aria-label="Close panel" className="dimmer" onClick={closeDrawer} />
+          <button tabIndex={-1} aria-label="Close panel" className="dimmer" onClick={closeDrawer} />
         )}
         <aside className={'side ' + (left ? 'visible' : '')} aria-label="Calendar sidebar">
           <div className="drawer-header">
@@ -355,7 +388,7 @@ function Shell({
             </div>
           </div>
         </aside>
-        <main>
+        <main inert={!!drawer}>
           {error && (
             <div role="alert" className="connection-error">
               {error}
@@ -401,18 +434,25 @@ function Shell({
         </main>
         <Assistant
           service={service}
-          open={assistant}
+          open={assistant && !left}
+          modalOpen={!!target || profile}
           close={() => setAssistant(false)}
-          onAnswer={() => refresh()}
+          onAnswer={refresh}
+          showMeeting={(item) => {
+            const start = new Date(item.start_at)
+            select(start)
+            setReveal(start)
+            setFilters((prev) => ({ ...prev, [category(item, service.me.id)]: true }))
+            open({ item })
+          }}
           record={(rows) => setSteps((prev) => [...prev, ...rows].slice(-500))}
         />
       </div>
-      <nav className="mobile-nav" aria-label="Workspace">
-        {nav}
+      <nav inert={!!drawer} className="mobile-nav" aria-label="Workspace">
+        {nav.slice(0, 2)}
+        {small && quickCreate}
+        {nav.slice(2)}
       </nav>
-      <button className="quick-create" aria-label="New meeting" onClick={newMeeting}>
-        <Plus />
-      </button>
       {target && (
         <MeetingDialog
           key={'item' in target ? target.item.id : target.date.getTime()}

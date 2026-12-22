@@ -42,10 +42,15 @@ BOOK = re.compile(
     rf"(?: with (?P<after>{GUESTS}))?{DURATION}",
     re.IGNORECASE,
 )
+BOOK_VERB = re.compile(r"^(?:book|schedule|arrange|create|pencil in|set up|reserve)\b")
+# Bind the participants independently of whether we can parse the date.
+AVAILABILITY_HEAD = re.compile(
+    rf"(?:(?:when )?(?:is|are|am|would|will|can|could|might|should|shall|may)|check (?:if|whether)) "
+    rf"(?P<person>{GUESTS}) (?:(?:(?:be|is|are|am) )?(?:free|available)|(?:can )?meet)\b",
+    re.IGNORECASE,
+)
 AVAILABLE = re.compile(
-    rf"(?:is|are|am|would|will|check (?:if|whether)) (?P<person>{GUESTS}) "
-    rf"(?:(?:be )?(?:free|available)|can meet)"
-    rf"(?: {WHEN}| (?:on )?(?P<date_only>{DAY}))?{DURATION}",
+    rf"{AVAILABILITY_HEAD.pattern}(?: {WHEN}| (?:on )?(?P<date_only>{DAY}))?{DURATION}",
     re.IGNORECASE,
 )
 MEMBER = re.compile(
@@ -125,7 +130,8 @@ def _window(match: re.Match[str], now: datetime, previous: Data | None = None) -
 
 
 def command_text(message: str) -> str:
-    text = " ".join(message.strip(" .!?").split())
+    # Normalize command separators without rewriting a quoted meeting title.
+    text = re.sub(r'("[^"]*")|\s+', lambda m: m[1] or " ", message).strip(" .!?")
     text = re.sub(r"^(?:(?:please|can you|could you|would you) )+", "", text, flags=re.I)
     if match := LEADING_DURATION.match(text):
         return (
@@ -222,7 +228,7 @@ def direct_booking(message: str) -> bool:
     """Keep alternatives, conditions and multi-action requests on the full planner."""
     text = re.sub(r'"[^"]*"', "", command_text(message)).lower()
     return bool(
-        re.match(r"^(?:book|schedule|arrange|create|pencil in|set up|reserve)\b", text)
+        BOOK_VERB.match(text)
         and not re.search(r"\b(?:or|if|unless|instead|cancel|move|reschedule|another)\b", text)
     )
 
@@ -321,7 +327,8 @@ def availability_question(turn: Turn) -> bool:
     """Constrain obvious read requests even if we cannot parse their dates."""
     text = command_text(turn.message).lower()
     return bool(
-        re.match(
+        AVAILABILITY_HEAD.match(text)
+        or re.match(
             r"(?:(?:am|is|are|do|does|would|will|when|what|where|how|check|can|could|might|should)\b.*\b"
             r"(?:available|availability|free|can meet|be open)\b|(?:can|could|might|should|shall|may) (?:we|i|you) meet\b)",
             text,
@@ -393,7 +400,7 @@ def _invited_names(text: str) -> set[str]:
     names: set[str] = set()
     for match in re.finditer(r"\b(?:with|invite|inviting)\s+", text):
         clause = re.split(
-            r"[.!?;]|,?\s+(?:from|at|on|for|in|today|tomorrow|starting|called|titled|and check|and invite)\b",
+            r"[.!?;]|,?\s+(?:from|at|on|for|in|today|tomorrow|next|this|if|unless|starting|called|titled|and check|and invite)\b",
             text[match.end() :],
             maxsplit=1,
         )[0]
@@ -412,11 +419,15 @@ def grounded_users(turn: Turn, slot: SlotRequest | None) -> bool:
         return set(guest_names(member[2])) == directory.keys()
     # Broader language may mention a local participant the planner never
     # looked up. Local names can veto an omission, never supply an ID.
-    text = re.sub(r'"[^"]*"', "", name_key(turn.message))
-    if direct_booking(turn.message):
-        # A complete invitation clause may include names absent from our
-        # directory. The model must not silently drop an unknown participant.
+    text = re.sub(r'"[^"]*"', "", name_key(command_text(turn.message)))
+    # Unrecognized dates and conditional bookings still require every named
+    # participant, including names that may be absent from our directory.
+    question = AVAILABILITY_HEAD.match(text)
+    if question or BOOK_VERB.match(text):
         requested = _invited_names(text)
+        if question:
+            requested.update(guest_names(question["person"]))
+            requested -= {"i", "me"}
         requested -= {name_key(name) for name, uid in USERS.items() if uid == turn.actor_id}
         if not requested <= directory.keys():
             return False
@@ -488,6 +499,9 @@ def remember_move(turn: Turn, move: re.Match[str], result: Data) -> None:
         day, explicit_day = original_day, None
     draft = turn.state.get("move_draft")
     expires = draft["expires"] if draft else turn.now.timestamp() + 300
+    # The clock grammar accepts localized digits. Persist an ASCII minute
+    # so the validated draft can be read back for an AM/PM follow-up.
+    minute = int(move["minute"]) if move["minute"] else None
     turn.clear_draft()
     turn.state["move_draft"] = {
         "id": result["id"],
@@ -495,7 +509,7 @@ def remember_move(turn: Turn, move: re.Match[str], result: Data) -> None:
         "day": day.isoformat(),
         "explicit_day": explicit_day,
         "hour": move["hour"],
-        "minute": move["minute"] if move["minute"] and int(move["minute"]) < 60 else None,
+        "minute": f"{minute:02d}" if minute is not None and minute < 60 else None,
         "expires": expires,
     }
 

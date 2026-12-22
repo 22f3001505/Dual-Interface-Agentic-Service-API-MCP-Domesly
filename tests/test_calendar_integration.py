@@ -96,6 +96,9 @@ async def test_closed_event_contract(incoming, payload, secret):
     headers = signed(secret, raw)
     assert (await incoming.post(PATH, content=raw, headers=headers[1:])).status_code == 415
 
+    conflicting = headers + [("Content-Type", "text/plain")]
+    assert (await incoming.post(PATH, content=raw, headers=conflicting)).status_code == 415
+
     async def stream():
         yield b"x" * MAX_BODY
         yield b"x"

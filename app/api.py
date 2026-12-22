@@ -210,6 +210,12 @@ async def check_availability(
     return await _dispatch(request, "check_availability", **body.model_dump())
 
 
+@api.get("/workspace", response_model=schemas.Workspace)
+async def get_workspace(request: Request, _query: NoQuery) -> Response:
+    """Return the signed-in user and up to 25 directory entries including that user."""
+    return await _dispatch(request, "get_workspace")
+
+
 @api.get("/users", response_model=schemas.Users)
 async def find_users(request: Request, filters: Annotated[schemas.FindUsers, Query()]) -> Response:
     """Look up member IDs in the directory."""

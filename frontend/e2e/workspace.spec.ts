@@ -1,4 +1,13 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+const users = ['Alice', 'Rahul', 'Priya'].map((name) => ({ id: name, name, timezone: 'UTC' }))
+const token = 'opaque-test-token'
+
+async function connect(page: Page) {
+  await page.getByLabel('Account and connections').click()
+  await page.getByLabel('Connect to the live API').fill(token)
+  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+}
 
 test.use({ timezoneId: 'Asia/Kolkata' })
 test.beforeEach(async ({ page }) => {
@@ -19,6 +28,7 @@ test('assistant requires the matching proposal and shows the resulting steps', a
   await prompt.fill('Cancel it')
   await prompt.press('Enter')
   await assistant.getByRole('button', { name: 'Decline' }).click()
+  await expect(assistant.locator('.answer p').last()).toHaveText('No changes made.')
   await expect(appointment).toBeVisible()
   await prompt.fill('Cancel it')
   await prompt.press('Enter')
@@ -29,6 +39,26 @@ test('assistant requires the matching proposal and shows the resulting steps', a
   await page.getByRole('button', { name: 'Meetings', exact: true }).click()
   await page.getByLabel('Meeting status').selectOption('Cancelled')
   await expect(page.getByRole('main')).toContainText('Meeting with Priya')
+})
+
+test('a demo booking in another tab updates the calendar and invalidates a conflicting preview', async ({
+  page,
+  context,
+}) => {
+  const other = await context.newPage()
+  await other.clock.setFixedTime(new Date('2030-03-04T08:00:00+05:30'))
+  await other.goto('/app/')
+  for (const tab of [page, other]) {
+    await tab.getByRole('button', { name: 'Book a meeting' }).click()
+    await expect(tab.getByRole('button', { name: 'Confirm' })).toBeVisible()
+  }
+  await page.getByRole('button', { name: 'Confirm' }).click()
+  const appointment = other.getByRole('button', { name: /^Meeting with Priya,/ })
+  await expect(appointment).toBeVisible()
+  await other.getByRole('button', { name: 'Confirm' }).click()
+  await expect(other.locator('.answer p').last()).toHaveText('That time is already booked.')
+  await other.reload()
+  await expect(appointment).toHaveCount(1)
 })
 
 test('theme, calendar filters, sidebar dates and navigation', async ({ page }) => {
@@ -51,19 +81,16 @@ test('theme, calendar filters, sidebar dates and navigation', async ({ page }) =
 })
 
 test('live mode stays separate and never submits a booking by shortcut', async ({ page }) => {
-  const token = 'test.' + Buffer.from(JSON.stringify({ sub: 'a' })).toString('base64url') + '.example'
   const sent: string[] = []
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request()
     expect(request.headers().authorization).toBe('Bearer ' + token)
     sent.push(request.method())
-    if (request.url().includes('users?'))
-      return route.fulfill({ json: { users: [{ id: 'a', name: 'Alice', timezone: 'UTC' }] } })
+    if (request.url().endsWith('/workspace'))
+      return route.fulfill({ json: { me: users[0], users } })
     return route.fulfill({ json: { appointments: [], next_cursor: null } })
   })
-  await page.getByLabel('Account and connections').click()
-  await page.getByLabel('Connect to the live API').fill(token)
-  await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  await connect(page)
   await expect(page.getByText('Live account')).toBeVisible()
   await page.getByText('Book a meeting', { exact: true }).click()
   await expect(page.getByLabel('Ask Domesly')).toHaveValue(/Book a meeting with Priya/)
@@ -71,6 +98,82 @@ test('live mode stays separate and never submits a booking by shortcut', async (
   expect(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))).not.toContain(token)
   await page.reload()
   await expect(page.getByText('Demo workspace')).toBeVisible()
+})
+
+test('closing an unfinished connection cancels login and keeps the demo isolated', async ({ page }) => {
+  const workspace = '**/api/v1/workspace'
+  const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/workspace'))
+  const pending = page.waitForRequest(workspace)
+  await page.route(workspace, async (route) => {
+    await failed
+    await route.fulfill({ json: { me: users[1], users } })
+  })
+  await connect(page)
+  await pending
+  await page.keyboard.press('Escape')
+  await failed
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('Demo workspace')).toBeVisible()
+})
+
+test('live mode and refresh stay visible on small screens', async ({ page }) => {
+  let reads = 0
+  await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[2], users } }))
+  await page.route('**/api/v1/appointments?*', (route) => {
+    reads++
+    return route.fulfill({ json: { appointments: [], next_cursor: null } })
+  })
+  await connect(page)
+  await expect(page.getByText('Live account')).toBeVisible()
+  await page.getByText('Book a meeting', { exact: true }).click()
+  await expect(page.getByLabel('Ask Domesly')).toHaveValue(/Book a meeting with Alice/)
+  for (const width of [820, 360, 320]) {
+    await page.setViewportSize({ width, height: 760 })
+    await expect(page.getByText('Live', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('Refresh meetings')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+  await page.getByLabel('Refresh meetings').click()
+  await expect.poll(() => reads).toBe(2)
+})
+
+test('only the latest failed turn may retry and it reuses its original key', async ({ page }) => {
+  const sent: { message: string; key: string }[] = []
+  await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[1], users } }))
+  await page.route('**/api/v1/appointments?*', (route) =>
+    route.fulfill({ json: { appointments: [], next_cursor: null } }),
+  )
+  await page.route('**/conversations', (route) => route.fulfill({ json: { id: 'chat' } }))
+  await page.route('**/chat/runs', (route) => route.fulfill({ json: [] }))
+  await page.route('**/chat/messages', (route) => {
+    const request = route.request()
+    sent.push({ message: request.postDataJSON().message, key: request.headers()['idempotency-key'] })
+    if (sent.length === 2 || sent.length === 4) return route.fulfill({ status: 429, json: {} })
+    return route.fulfill({ json: { reply: 'OK', turn_id: String(sent.length), status: 'completed' } })
+  })
+  await connect(page)
+  await expect(page.getByText('Live account')).toBeVisible()
+  await expect(page.getByText('Check availability')).toHaveAttribute('title', /Is Alice free/)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  const ask = async (message: string) => {
+    const prompt = page.getByLabel('Ask Domesly')
+    await prompt.fill(message)
+    await prompt.press('Enter')
+    await expect(page.getByRole('button', { name: 'New conversation' })).toBeEnabled()
+  }
+  await ask('Show Alpha')
+  await ask('Move it to 3 PM')
+  await expect(retry).toBeVisible()
+  await ask('Show Beta')
+  await expect(retry).toHaveCount(0)
+  await ask('Move it to 3 PM')
+  await retry.click()
+  await expect(page.locator('.answer')).toHaveCount(3)
+  await expect(retry).toHaveCount(0)
+  expect(sent).toHaveLength(5)
+  expect(sent[1].key).toBeTruthy()
+  expect(sent[3].key).not.toBe(sent[1].key)
+  expect(sent[4]).toEqual(sent[3])
 })
 
 test('phone navigation, assistant drawer, and partner simulator', async ({ page }) => {

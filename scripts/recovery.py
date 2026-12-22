@@ -148,6 +148,57 @@ def exercise_reader(
     return replay
 
 
+def verify_backup() -> None:
+    """Restore the synthetic database to a fresh database in this test cluster."""
+    require_disposable()
+    # Keep the backup inside the disposable container. Install the drop trap
+    # only after createdb succeeds so an existing database can never be removed.
+    run = """
+set -eu
+export PGUSER=admin
+dump=$(mktemp)
+trap 'rm -f "$dump"' EXIT
+pg_dump -Fc -f "$dump" domesly
+createdb -T template0 "$1"
+trap 'rm -f "$dump"; dropdb "$1"' EXIT
+pg_restore --exit-on-error --single-transaction -d "$1" "$dump"
+psql -XAtq -v ON_ERROR_STOP=1 -d "$1"
+"""
+    query = """
+SELECT a.status, a.version, count(DISTINCT e.id), count(DISTINCT o.operation_id),
+       EXISTS (SELECT 1 FROM turns t JOIN tool_runs r ON t.id=r.turn_id
+               WHERE t.message = 'Show meeting ' || a.id AND t.status='completed'),
+       has_table_privilege('reader', 'appointments', 'SELECT'),
+       has_table_privilege('reader', 'appointments', 'UPDATE')
+FROM appointments a
+JOIN audit_events e ON e.appointment_id=a.id AND e.status='committed'
+JOIN operations o ON o.actor_id=e.actor_id AND o.operation_id=e.operation_id
+WHERE a.title='Writer outage canary'
+GROUP BY a.id
+"""
+    recovered = subprocess.check_output(
+        [
+            "docker",
+            "compose",
+            "exec",
+            "-T",
+            "postgres",
+            "sh",
+            "-c",
+            run,
+            "restore",
+            "restore_" + uuid4().hex,
+        ],
+        input=query,
+        text=True,
+        timeout=90,
+    )
+    assert recovered.strip() == "cancelled|2|2|2|t|t|f", recovered
+    print(
+        "PostgreSQL restore verified booking, cancellation, receipts, tool steps and reader grants."
+    )
+
+
 def main() -> None:
     require_disposable()
     base = "http://127.0.0.1:" + os.environ["API_PORT"]
@@ -200,6 +251,7 @@ def main() -> None:
     )
     assert int(committed) == 2
     print("Writer retry and cancellation persisted exactly once through both outages.")
+    verify_backup()
 
 
 if __name__ == "__main__":

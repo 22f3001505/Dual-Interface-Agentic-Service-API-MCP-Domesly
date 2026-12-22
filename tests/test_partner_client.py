@@ -117,6 +117,14 @@ async def test_retry_policy_and_one_replay_limit(
         (httpx.Response(429), "rate_limited", True),
         (httpx.Response(200, text="not JSON"), "invalid_token_response", False),
         (httpx.Response(200, text="." * 17_000), "invalid_token_response", False),
+        (
+            httpx.Response(
+                200,
+                content=b'{"token_type":"Bearer","access_token":"a","access_token":"b","expires_in":120}',
+            ),
+            "invalid_token_response",
+            False,
+        ),
         (httpx.Response(200, json={}), "invalid_token_response", False),
         (httpx.Response(200, json={**GRANT, "expires_in": True}), "invalid_token_response", False),
         (

@@ -14,29 +14,24 @@ class RequestError extends Error {
   }
 }
 
-// Identity is for display only. The server checks the token on every request.
-function account(token: string, users: User[]) {
-  try {
-    const part = token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')
-    const { sub } = JSON.parse(atob(part))
-    const me = users.find((user) => user.id === sub)
-    if (me) return me
-  } catch {
-    // Don't include the credential or decoded claims in validation errors.
-  }
-  throw new Error('This token does not identify a scheduling account.')
+type Options = { method?: string; body?: unknown; key?: string; signal?: AbortSignal }
+
+function validUser(user: User) {
+  return typeof user?.id === 'string' && !!user.id && typeof user.name === 'string' && !!user.name.trim()
 }
 
 /** A live session keeps its bearer token and unconfirmed operation IDs in memory only. */
-export async function connect(input: string): Promise<Service> {
+export async function connect(input: string, signal?: AbortSignal): Promise<Service> {
   const token = input.trim().replace(/^Bearer\s+/i, '')
   if (!token || /\s/.test(token)) throw new Error('Enter your access token.')
 
-  async function request<T>(path: string, method = 'GET', body?: unknown, key?: string): Promise<T> {
+  async function request<T>(path: string, options: Options = {}): Promise<T> {
+    const { method = 'GET', body, key, signal } = options
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` }
     if (key) headers['Idempotency-Key'] = key
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     try {
+      const timeout = AbortSignal.timeout(75_000)
       const response = await fetch(path, {
         method,
         headers,
@@ -44,7 +39,7 @@ export async function connect(input: string): Promise<Service> {
         credentials: 'omit',
         cache: 'no-store',
         redirect: 'error',
-        signal: AbortSignal.timeout(75_000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       })
       if (!response.ok) {
         const detail = (await response.json().catch(() => null))?.error
@@ -70,17 +65,15 @@ export async function connect(input: string): Promise<Service> {
     const key = pending.get(fingerprint) ?? crypto.randomUUID()
     pending.set(fingerprint, key)
     try {
-      const result = await request<T>(path, method, body, key)
+      const result = await request<T>(path, { method, body, key })
       pending.delete(fingerprint)
       return result
     } catch (error) {
       if (error instanceof RequestError && error.uncertain) {
-        if (path.startsWith(calendar)) {
-          const saved = await request<{ result: T }>(`${calendar}/operations/${key}`).catch(() => null)
-          if (saved) {
-            pending.delete(fingerprint)
-            return saved.result
-          }
+        const saved = await request<{ result: T }>(`${calendar}/operations/${key}`).catch(() => null)
+        if (saved) {
+          pending.delete(fingerprint)
+          return saved.result
         }
         throw new Error(
           `Could not confirm the result. Check your calendar or retry the same request. Reference: ${key}`,
@@ -91,33 +84,45 @@ export async function connect(input: string): Promise<Service> {
     }
   }
 
-  // The four seeded names (Alice, Priya, Rahul, Sam) all match this directory query.
-  const { users } = await request<{ users: User[] }>(`${calendar}/users?query=a`)
+  const workspace = await request<{ me: User; users: User[] }>(`${calendar}/workspace`, { signal })
+  if (!validUser(workspace?.me) || !Array.isArray(workspace.users) || !workspace.users.every(validUser)) {
+    throw new Error('Could not load the live account. Check the service and reconnect.')
+  }
+  const { me, users } = workspace
   return {
     mode: 'live',
     users,
-    me: account(token, users),
+    me,
 
-    async list(from, to) {
+    get(id, signal) {
+      return request<Meeting>(`${calendar}/appointments/${encodeURIComponent(id)}`, { signal })
+    },
+    async list(from, to, signal) {
       const params = new URLSearchParams({
         start_at: from.toISOString(),
         end_at: to.toISOString(),
         limit: '100',
       })
       const all: Meeting[] = []
+      const seen = new Set<string>()
       while (true) {
         const page = await request<{ appointments: Meeting[]; next_cursor: string | null }>(
           `${calendar}/appointments?${params}`,
+          { signal },
         )
         all.push(...page.appointments)
         if (!page.next_cursor) return all
+        if (seen.has(page.next_cursor)) {
+          throw new Error('The calendar returned a repeated page. Please refresh.')
+        }
+        seen.add(page.next_cursor)
         params.set('cursor', page.next_cursor)
       }
     },
     async available(slot, memberIds) {
-      const data = await request<{ available: boolean }>(`${calendar}/availability/check`, 'POST', {
-        ...windowBody(slot),
-        member_ids: memberIds,
+      const data = await request<{ available: boolean }>(`${calendar}/availability/check`, {
+        method: 'POST',
+        body: { ...windowBody(slot), member_ids: memberIds },
       })
       return data.available
     },
@@ -147,25 +152,44 @@ export async function connect(input: string): Promise<Service> {
     },
     async history(item) {
       const entries: HistoryEntry[] = []
-      let query = ''
+      let before: number | undefined
       while (true) {
+        const query = before === undefined ? '' : `?before_version=${before}`
         const page = await request<{ events: HistoryEntry[]; next_before_version: number | null }>(
           `${route(item)}/history${query}`,
         )
         entries.push(...page.events)
-        if (!page.next_before_version) return entries
-        query = `?before_version=${page.next_before_version}`
+        const next = page.next_before_version
+        if (next === null) return entries
+        if (!Number.isSafeInteger(next) || next <= 0 || (before !== undefined && next >= before)) {
+          throw new Error('Meeting history returned an invalid page. Please retry.')
+        }
+        before = next
       }
     },
     async start() {
-      const conversation = await request<{ id: string }>(conversations, 'POST', { timezone: timezone() })
+      const conversation = await request<{ id: string }>(conversations, {
+        method: 'POST',
+        body: { timezone: timezone() },
+      })
       return conversation.id
     },
-    send(id, message, proposalId) {
-      return write<Reply>(`${conversations}/${encodeURIComponent(id)}/messages`, 'POST', {
-        message,
-        proposal_id: proposalId,
-      })
+    async send(id, message, proposalId, turnKey = crypto.randomUUID()) {
+      // Identical text can refer to a different meeting after a new turn.
+      try {
+        return await request<Reply>(`${conversations}/${encodeURIComponent(id)}/messages`, {
+          method: 'POST',
+          body: { message, proposal_id: proposalId },
+          key: turnKey,
+        })
+      } catch (error) {
+        if (error instanceof RequestError && error.uncertain) {
+          throw new Error(
+            `Could not confirm the result. Check your calendar before retrying. Reference: ${turnKey}`,
+          )
+        }
+        throw error
+      }
     },
     runs(id) {
       return request<Step[]>(`${conversations}/${encodeURIComponent(id)}/runs`)

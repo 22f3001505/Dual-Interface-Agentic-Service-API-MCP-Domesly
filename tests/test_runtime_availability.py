@@ -12,6 +12,7 @@ from app.agent.turn import QUESTIONS, Action
         "Is Rahul free tomorrow at 10 AM?",
         "Check if Rahul and I can meet tomorrow at 10 AM.",
         "Would Rahul and I be free tomorrow at 10 AM?",
+        "Could Rahul and I meet tomorrow at 10 AM?",
     ],
 )
 async def test_group_availability_overrides_solo_check_and_wrong_time(prompt):
@@ -41,6 +42,30 @@ async def test_broad_availability_cannot_publish_a_solo_result_as_a_group(lookup
     planner = Script(*steps, Action("check_availability", window), Action("answer"))
     reply = await client.agent(planner).execute(turn("Could Rahul join me at that time?"))
     assert reply == QUESTIONS["member"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Are Rahul and Bob available next Friday at 10 AM?",
+        "Check if Bob is available next Tuesday at 10 AM.",
+        "When would Bob be available next Tuesday?",
+        "Could Bob and I meet next Tuesday at 10 AM?",
+        "Could I meet with Bob next Tuesday at 10 AM?",
+    ],
+)
+async def test_unknown_subject_cannot_be_dropped_from_a_broad_availability_check(message):
+    window = {k: MEETING[k] for k in ("start_at", "end_at", "timezone")}
+    lookups = []
+    results = []
+    if "Rahul" in message:
+        lookups.append(Action("find_users", {"query": "Rahul"}))
+        results.append(ok({"users": [RAHUL]}))
+        window["member_ids"] = [RAHUL["id"]]
+    client = Stub(*results, ok({"available": True}))
+    planner = Script(*lookups, Action("check_availability", window), Action("answer"))
+    assert await client.agent(planner).execute(turn(message)) == QUESTIONS["member"]
+    assert client.calls == lookups
 
 
 async def test_availability_date_followup_keeps_guests_and_duration():
@@ -95,6 +120,7 @@ async def test_model_stops_after_availability_without_issuing_a_write(
         "When would Rahul be available next Tuesday?",
         "Do I have any free time tomorrow at 10 AM?",
         "Could we meet tomorrow at 10 AM?",
+        "Could Rahul and I meet next Friday at 10 AM?",
         "Check availability from 10 until noon.",
     ],
 )

@@ -16,7 +16,7 @@
   --line: #e6e6e6;
   --muted: #666;
   --stroke: #d4d4d4;
-  --dim: #969696;
+  --dim: #737373;
   --on-panel: #fff;
   --panel: #000;
   --panel-sub: #aaa;
@@ -279,6 +279,9 @@ small {
   text-align: left;
   gap: 10px;
 }
+.compact-mode {
+  display: none;
+}
 .user b,
 .user small {
   display: block;
@@ -286,6 +289,10 @@ small {
 .user b {
   letter-spacing: -0.03em;
   font-size: 13.5px;
+  max-width: 144px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .user small {
   color: var(--muted);
@@ -613,11 +620,29 @@ main {
   min-width: 0;
   container-type: inline-size;
 }
-.hour-button {
+.hour-row {
   display: flex;
-  width: 100%;
+  flex-direction: column;
   height: var(--hour);
   border-bottom: 1px solid var(--line);
+}
+.hour-button {
+  flex: 1;
+  width: 100%;
+}
+.hour-button.half {
+  flex: 0 0 50%;
+}
+.hour-button.late {
+  margin-top: auto;
+}
+.clock-change {
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+  border-bottom-style: dashed;
 }
 .hour-button svg {
   display: none;
@@ -687,6 +712,17 @@ main {
   color: var(--panel-sub);
   font-weight: 440;
 }
+.short-clock {
+  display: none;
+}
+@container (max-width: 87px) {
+  .time-block .full-clock {
+    display: none;
+  }
+  .time-block .short-clock {
+    display: inline;
+  }
+}
 .time-block:not(.mine) small {
   color: var(--muted);
 }
@@ -755,6 +791,9 @@ main {
     display: none;
   }
   .time-block strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -785,7 +824,7 @@ main {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   grid-template-rows: 36px;
-  grid-auto-rows: minmax(106px, 1fr);
+  grid-auto-rows: minmax(146px, 1fr);
   min-height: 0;
   overflow: auto;
   flex: 1;
@@ -814,9 +853,11 @@ main {
   font-size: 13px;
   width: 25px;
   height: 25px;
+  flex-shrink: 0;
 }
 .month-entry,
 .more-items {
+  min-height: 24px;
   font-size: 11.5px;
   white-space: nowrap;
   width: 100%;
@@ -1152,6 +1193,7 @@ main {
   background: rgb(0 0 0 / 46%);
 }
 .account .profile {
+  overflow-wrap: anywhere;
   display: flex;
   gap: 12px;
   align-items: center;
@@ -1281,9 +1323,6 @@ main {
     font-size: 13px;
     gap: 6px;
   }
-  .user small {
-    display: none;
-  }
   .rule {
     margin: 0 4px;
   }
@@ -1293,20 +1332,33 @@ main {
   .quick-create {
     display: grid !important;
     place-items: center;
-    width: 50px;
-    height: 50px;
+    align-self: center;
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
     background: var(--ink);
     color: var(--paper);
-    border: 1px solid var(--paper);
-    box-shadow: 0 3px 9px #0002;
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    z-index: 5;
   }
-  .shell[data-assistant='true'] .quick-create {
-    right: calc(44px + var(--chat));
+}
+@media (max-width: 990px) {
+  .user .avatar,
+  .user-info,
+  .user svg {
+    display: none;
+  }
+  .compact-mode {
+    display: block;
+    padding: 6px 8px;
+    border: 1px solid var(--stroke);
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .compact-mode[data-live='true'] {
+    color: var(--paper);
+    background: var(--ink);
+    border-color: var(--ink);
   }
 }
 @media (min-width: 820px) and (max-width: 990px) {
@@ -1314,18 +1366,12 @@ main {
     margin-left: 20px;
     gap: 19px;
   }
-  .desktop-nav svg,
-  .user > span + span,
-  .user svg,
-  .sync {
+  .desktop-nav svg {
     display: none;
   }
   .assistant {
     width: 278px;
     padding: 13px;
-  }
-  .shell[data-assistant='true'] .quick-create {
-    right: 322px;
   }
   .cal-toolbar {
     padding-left: 14px;
@@ -1356,9 +1402,6 @@ main {
     padding: 0 14px;
   }
   .desktop-nav,
-  .user > span + span,
-  .user svg,
-  .sync,
   .rule {
     display: none;
   }
@@ -1373,9 +1416,6 @@ main {
   .brand svg {
     width: 28px;
     height: 28px;
-  }
-  .user {
-    margin-left: 7px;
   }
   .avatar {
     width: 32px;
@@ -1408,10 +1448,10 @@ main {
     width: 20px;
     height: 20px;
   }
-  .quick-create,
-  .shell[data-assistant='true'] .quick-create {
-    bottom: calc(75px + env(safe-area-inset-bottom));
-    right: 14px;
+  .quick-create {
+    width: 42px;
+    height: 42px;
+    margin-inline: 6px;
   }
   .assistant {
     position: fixed;
@@ -1562,6 +1602,9 @@ main {
   .top {
     padding: 0 9px;
   }
+  .utilities {
+    gap: 2px;
+  }
   .cal-toolbar h1 {
     font-size: 16px;
   }
@@ -1570,11 +1613,16 @@ main {
     padding: 0 6px;
   }
   .cal-arrows .bare {
-    min-width: 21px;
+    min-width: 26px;
   }
   .cal-toolbar {
     gap: 3px;
     padding-inline: 8px;
+  }
+}
+@media (max-width: 340px) {
+  .top .brand svg {
+    display: none;
   }
 }
 @media (max-height: 730px) {
@@ -1602,7 +1650,7 @@ main {
 .time-block.brief {
   padding-block: 0;
   justify-content: center;
-  min-height: 19px;
+  min-height: 24px;
 }
 .time-block.brief strong {
   font-size: 11.5px;
@@ -1627,7 +1675,7 @@ main {
 .mobile-agenda {
   flex: 1;
   overflow: auto;
-  padding-bottom: 68px;
+  padding-bottom: 8px;
 }
 .agenda-date {
   display: grid;
@@ -1685,6 +1733,6 @@ main {
   }
   .month {
     grid-auto-rows: minmax(72px, 1fr);
-    padding-bottom: 64px;
+    padding-bottom: 4px;
   }
 }

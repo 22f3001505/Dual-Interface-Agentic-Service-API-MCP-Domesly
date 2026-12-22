@@ -122,7 +122,7 @@ class DeliveryQueue:
 
         def reset(db: sqlite3.Connection) -> bool:
             result = db.execute(
-                "UPDATE deliveries SET state='pending', attempts=0, due=?, "
+                "UPDATE deliveries SET state='pending', attempts=0, due=max(?,coalesce(due,0)), "
                 "error_code=NULL, finished_at=NULL "
                 "WHERE id=? AND state='dead'",
                 (self._clock(), str(event_id)),
@@ -136,11 +136,13 @@ class DeliveryQueue:
         # Interrupted deliveries count toward the same budget as explicit failures.
         db.execute(
             "UPDATE deliveries SET state='dead', due=NULL, lease=NULL, finished_at=?, "
-            "error_code='lease_expired' WHERE due<=? AND attempts>=?",
+            "error_code='lease_expired' WHERE due<=? AND attempts>=? AND state IN ('pending','processing')",
             (now, now, self._max_attempts),
         )
         row = db.execute(
-            "SELECT id,payload,attempts FROM deliveries WHERE due<=? ORDER BY due LIMIT 1", (now,)
+            "SELECT id,payload,attempts FROM deliveries WHERE due<=? "
+            "AND state IN ('pending','processing') ORDER BY due LIMIT 1",
+            (now,),
         ).fetchone()
         if not row:
             return None
@@ -168,6 +170,9 @@ class DeliveryQueue:
                 due = self._clock() + max(delay, exc.retry_after)
             else:
                 state = "dead"
+                # An operator can reset the attempt budget, not the partner's cooldown.
+                if exc.retry_after:
+                    due = self._clock() + exc.retry_after
 
         def finish(db: sqlite3.Connection) -> None:
             # The token fences late acknowledgements, even after manual redrive.

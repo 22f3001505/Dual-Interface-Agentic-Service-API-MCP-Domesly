@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { addDays, addMonths, format, isSameDay, isSameMonth, isToday, startOfDay, subMonths } from 'date-fns'
+import { addDays, addMonths, format, isSameDay, isSameMonth, isToday, subMonths } from 'date-fns'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Plus } from 'lucide-react'
-import { at, dateKey, isOn, monthGrid, timeRange, nextSlot, type View } from './dates'
+import { dayBlocks, minute, openHalves } from './timeline'
+import { at, repeatedTime, dateKey, isOn, monthGrid, timeRange, nextSlot, type View } from './dates'
 import type { Meeting, MeetingTarget } from './types'
 
 export type Filter = 'mine' | 'invited' | 'cancelled'
@@ -20,6 +21,7 @@ type Props = {
   items: Meeting[]
   me: string
   now: Date
+  reveal?: Date
 }
 
 export function MiniCalendar({ date, select, items }: Pick<Props, 'date' | 'select' | 'items'>) {
@@ -224,15 +226,23 @@ function Month({ days, date, items, select, open, me }: Props) {
 }
 
 const hours = Array.from({ length: 24 }, (_, i) => i)
-const minute = (d: Date) => d.getHours() * 60 + d.getMinutes()
+const hourLabel = (h: number) => (h % 12 || 12) + (h < 12 ? ' AM' : ' PM')
 export function Calendar(props: Props) {
   const { days, items, select, me, open, view, now } = props
   const area = useRef<HTMLDivElement>(null)
   const focus = days[0].getTime()
+  const reveal = props.reveal
   useLayoutEffect(() => {
     const scroll = area.current
-    if (scroll) scroll.scrollTop = (scroll.scrollHeight / 24) * 8.45
-  }, [focus, view])
+    if (!scroll) return
+    const hour = scroll.scrollHeight / 24
+    scroll.scrollTop = hour * 8.45
+    if (reveal) {
+      const start = (hour * minute(reveal)) / 60
+      if (start < scroll.scrollTop || start + hour > scroll.scrollTop + scroll.clientHeight)
+        scroll.scrollTop = Math.max(0, start - hour * 0.6)
+    }
+  }, [focus, view, reveal])
   if (view === 'Month') return <Month {...props} />
   const offset = format(days[0], 'xxx').replace(':00', '')
   const week = days.length > 5
@@ -259,37 +269,50 @@ export function Calendar(props: Props) {
         <div className="hour-grid time-grid">
           <div className="hour-labels">
             {hours.map((h) => (
-              <span key={h}>{h > 0 && format(at(days[0], h), 'h a')}</span>
+              <span key={h}>{h > 0 && hourLabel(h)}</span>
             ))}
           </div>
           {days.map((d) => {
-            const list = items.filter((m) => isOn(m, d))
+            const list = dayBlocks(items, d)
+            const openSlots = openHalves(list)
             return (
               <div className="day-col" key={dateKey(d)}>
-                {hours.map((h) => (
-                  <button
-                    key={h}
-                    className="hour-button"
-                    aria-label={'Create meeting ' + format(at(d, h), 'EEEE ha')}
-                    onClick={() => open({ date: at(d, h) })}
-                  >
-                    <Plus size={16} />
-                  </button>
-                ))}
-                {list.map((item) => {
-                  const start = new Date(item.start_at),
-                    end = new Date(item.end_at)
-                  const from = start < startOfDay(d) ? 0 : minute(start)
-                  const to = end >= addDays(d, 1) ? 1440 : minute(end)
-                  const duration = Math.max(5, to - from)
-                  const overlap = list.filter(
-                    (other) =>
-                      other.id !== item.id &&
-                      new Date(other.start_at) < end &&
-                      new Date(other.end_at) > start,
+                {hours.map((h) => {
+                  const first = at(d, h)
+                  const second = at(d, h, 30)
+                  const freeStart = openSlots[2 * h] && first > now
+                  const freeEnd = openSlots[2 * h + 1] && second > now
+                  const slot = freeStart ? first : second
+                  const unavailable =
+                    first.getHours() !== h || first.getMinutes() !== 0 || repeatedTime(first)
+                  if (unavailable)
+                    return (
+                      <span
+                        key={h}
+                        className="hour-row clock-change"
+                        title="Choose a time outside the clock change"
+                      >
+                        Clock change
+                      </span>
+                    )
+                  return (
+                    <div className="hour-row" key={h}>
+                      {(freeStart || freeEnd) && (
+                        <button
+                          className={
+                            'hour-button' + (freeStart && freeEnd ? '' : freeStart ? ' half' : ' half late')
+                          }
+                          aria-label={'Create meeting ' + format(slot, freeStart ? 'EEEE ha' : 'EEEE h:mma')}
+                          onClick={() => open({ date: slot })}
+                        >
+                          <Plus size={16} />
+                        </button>
+                      )}
+                    </div>
                   )
-                  const pos = [item, ...overlap].sort((a, b) => a.id.localeCompare(b.id)).indexOf(item)
-                  const width = 100 / (1 + overlap.length)
+                })}
+                {list.map(({ item, from, duration, lane, columns }) => {
+                  const width = 100 / columns
                   return (
                     <button
                       key={item.id}
@@ -297,7 +320,7 @@ export function Calendar(props: Props) {
                       style={{
                         top: 'calc(' + from / 60 + ' * var(--hour) + 2px)',
                         height: 'calc(' + duration / 60 + ' * var(--hour) - 4px)',
-                        left: 'calc(' + pos * width + '% + 3px)',
+                        left: 'calc(' + lane * width + '% + 3px)',
                         width: 'calc(' + width + '% - 6px)',
                       }}
                       title={item.title + ' · ' + timeRange(item)}
@@ -305,7 +328,10 @@ export function Calendar(props: Props) {
                       onClick={() => open({ item })}
                     >
                       <strong>{item.title}</strong>
-                      <small>{timeRange(item)}</small>
+                      <small>
+                        <span className="full-clock">{timeRange(item)}</span>
+                        <span className="short-clock">{format(item.start_at, 'h:mm a')}</span>
+                      </small>
                       {duration >= 60 && <Faces item={item} />}
                     </button>
                   )

@@ -433,7 +433,12 @@ class Agent:
         start = monotonic()
         discovered = await self._attempt("tools/list", self.client.discover, TOOL_TIMEOUT)
         self.tools = {k: v for k, v in discovered.items() if k in INPUTS and v.name == k}
-        offered = {k: v for k, v in self.tools.items() if k != "get_operation_status"}
+        # Keep recovery receipts and the workspace directory out of planner context.
+        offered = {
+            k: v
+            for k, v in self.tools.items()
+            if k not in {"get_operation_status", "get_workspace"}
+        }
         await self._log(
             "tools/list", "ok", "Discovered scheduling tools", start, count=len(offered)
         )

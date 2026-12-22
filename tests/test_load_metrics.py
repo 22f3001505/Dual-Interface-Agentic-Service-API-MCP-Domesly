@@ -178,6 +178,8 @@ def test_recovery_restores_dependency_even_after_assertion(monkeypatch: pytest.M
     monkeypatch.setenv("COMPOSE_PROJECT_NAME", "domesly")
     with pytest.raises(SystemExit, match="isolate"):
         recovery.admin_sql("SELECT 1")
+    with pytest.raises(SystemExit, match="isolate"):
+        recovery.verify_backup()
 
 
 @pytest.mark.parametrize("lanes", range(1, 6))

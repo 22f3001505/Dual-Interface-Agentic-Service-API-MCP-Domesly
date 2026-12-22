@@ -112,3 +112,26 @@ for (const [layout, viewport] of Object.entries(layouts)) {
     })
   })
 }
+
+test.describe('Clock changes on the timeline', () => {
+  test.use({ timezoneId: 'America/New_York', viewport: { width: 390, height: 844 } })
+  test('labels missing and repeated hours and preserves elapsed duration', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2030-03-10T00:05:00-05:00'))
+    await page.goto('/app/')
+    const grid = page.getByRole('region', { name: 'Schedule' })
+    await expect(grid.getByText('Clock change')).toHaveCount(1)
+    await expect(grid.getByLabel('Create meeting Sunday 2AM', { exact: true })).toHaveCount(0)
+    await expect(grid.getByLabel('Create meeting Sunday 3AM', { exact: true })).toHaveCount(1)
+    await page.getByRole('button', { name: 'New meeting', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('Meeting title').fill('Autumn shift')
+    await dialog.getByLabel('Date', { exact: true }).fill('2030-11-03')
+    await dialog.getByLabel('Start time').fill('00:45')
+    await dialog.getByLabel('Duration').fill('90')
+    await dialog.getByRole('button', { name: 'Create meeting' }).click()
+    const meeting = grid.getByRole('button', { name: /Autumn shift/ })
+    await expect(meeting).toBeInViewport()
+    await expect(meeting).toHaveAccessibleName(/12:45 AM -04:00.*1:15 AM -05:00/)
+    await expect(grid.getByLabel('Create meeting Sunday 1AM', { exact: true })).toHaveCount(0)
+  })
+})

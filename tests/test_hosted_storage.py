@@ -39,6 +39,12 @@ def test_hosted_database_refuses_unexpected_hosts(monkeypatch, host):
         db.database_url("reader")
 
 
+async def test_unusable_database_configuration_is_not_ready(monkeypatch):
+    monkeypatch.setattr(db, "_pools", {})
+    monkeypatch.setenv("DOMESLY_NEON_HOST", "invalid.example")
+    assert not await db.ready("reader")
+
+
 def test_hosted_verifier_only_needs_public_material(monkeypatch):
     public = Ed25519PrivateKey.generate().public_key()
     pem = public.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)

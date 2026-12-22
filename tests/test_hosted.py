@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -30,6 +31,7 @@ async def http(monkeypatch):
 
 async def test_public_links_and_probes(http, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "demo")
+    monkeypatch.setattr(auth, "verification_key", Ed25519PrivateKey.generate().public_key)
     monkeypatch.setattr(db, "ready", AsyncMock(return_value=True))
     info = (await http.get("/")).raise_for_status().json()
     assert info["service"] == TITLE
@@ -47,6 +49,24 @@ async def test_public_links_and_probes(http, monkeypatch):
     for url in ("/api/v1/appointments", "/mcp", "/agent/api/v1/conversations"):
         assert (await http.post(url)).status_code == 401
     assert local_mcp.get() is None
+
+
+@pytest.mark.parametrize("pem", ["", "private-invalid-pem"])
+async def test_verifier_outage_is_visible_on_all_probes(http, monkeypatch, tmp_path, pem):
+    monkeypatch.setattr(auth, "SECRETS", tmp_path)
+    monkeypatch.setenv("DOMESLY_VERIFY_PEM", pem)
+    monkeypatch.setattr(db, "ready", AsyncMock(return_value=True))
+    auth.verification_key.cache_clear()
+    for prefix in ("", "/mcp", "/agent"):
+        assert (await http.get(prefix + "/health/live")).status_code == 200
+        ready = await http.get(prefix + "/health/ready")
+        assert ready.status_code == 503 and ready.json() == {"status": "unavailable"}
+    url = "/api/v1/workspace"
+    assert (await http.get(url)).status_code == 401
+    result = await http.get(url, headers={"Authorization": "Bearer test-token"})
+    assert result.status_code == 503 and result.json()["error"]["code"] == "unavailable"
+    assert "private" not in result.text
+    db.ready.assert_not_awaited()
 
 
 async def test_public_authority_checked_before_rewriting(http):

@@ -94,8 +94,10 @@ def make_app(
         try:
             # Leave time to send a response before the Docker health client gives up.
             async with asyncio.timeout(PROBE_TIMEOUT):
+                # Load the cached verifier before reporting that we can accept requests.
+                await asyncio.to_thread(auth.verification_key)
                 healthy = await readiness()
-        except (TimeoutError, OSError):
+        except (TimeoutError, OSError, auth.VerificationUnavailable):
             healthy = False
         if not healthy:
             return JSONResponse({"status": "unavailable"}, status_code=503)

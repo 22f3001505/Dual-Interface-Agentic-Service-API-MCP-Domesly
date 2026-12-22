@@ -77,6 +77,7 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 
 | REST | MCP | Additional inputs and effect |
 |---|---|---|
+| `GET /workspace` | `get_workspace` | No arguments. Returns the authenticated profile in `me` and up to 25 directory entries in `users`, including the caller. The agent keeps this directory out of planner context. |
 | `GET /users` | `find_users` | Supply `query` to search names. Returns up to 25 users. |
 | `POST /availability/check` | `check_availability` | Send a window and optional `member_ids`. Returns a single `available` flag for the group including the caller. |
 | `POST /appointments` | `book_appointment` | Send a window, `title` and optional `member_ids`. The caller becomes organizer. |
@@ -126,4 +127,4 @@ REST returns the resource directly. Booking returns HTTP 201. All other successf
 
 MCP tool responses include both JSON text and `structuredContent`. A successful availability check might return `{"ok":true,"data":{"available":false},"error":null}`. Domain errors set `isError` and return `{"ok":false,"data":{},"error":{"code":"validation","message":"Invalid arguments. Check the tool schema."}}`. Authentication failures occur at the HTTP boundary before discovery or tool execution.
 
-For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. The latter checks the schema revision, login state, transaction mode, required privileges and active row security for each pool. No canary write is made. Agent readiness also checks MCP and, in live mode, the configured model catalog. The agent caches positive catalog matches for up to one minute. Database and MCP probes run on each request. The checks share a three-second deadline.
+For tracing, send a UUID in `X-Correlation-ID` and record the returned `X-Request-ID`. Each process exposes unauthenticated `/health/live` and `/health/ready` probes. Readiness requires a loadable Ed25519 verification key. It also checks the schema revision, login state, transaction mode, required privileges and active row security for each pool. No canary write is made. Agent readiness also checks MCP and, in live mode, the configured model catalog. The agent caches positive catalog matches for up to one minute. Database and MCP probes run on each request. The checks share a three-second deadline.

@@ -9,6 +9,7 @@ from functools import cache
 from uuid import UUID, uuid4
 
 import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from starlette.applications import Starlette
@@ -32,16 +33,23 @@ PUBLIC = {
 BODY_LIMIT = 64 * 1024
 
 
+class VerificationUnavailable(Exception):
+    """The service cannot validate credentials with its current configuration."""
+
+
 @cache
 def verification_key() -> Ed25519PublicKey:
     configured = os.getenv("DOMESLY_VERIFY_PEM")
-    key = load_pem_public_key(
-        configured.encode("ascii")
-        if configured
-        else (SECRETS / "public/verification.pem").read_bytes()
-    )
+    try:
+        key = load_pem_public_key(
+            configured.encode("ascii")
+            if configured
+            else (SECRETS / "public/verification.pem").read_bytes()
+        )
+    except (OSError, ValueError, UnsupportedAlgorithm) as exc:
+        raise VerificationUnavailable from exc
     if not isinstance(key, Ed25519PublicKey):
-        raise ValueError("Expected an Ed25519 public key")
+        raise VerificationUnavailable
     return key
 
 
@@ -124,6 +132,8 @@ class Boundary:
         try:
             try:
                 state.actor_id, state.token = authenticate(headers)
+            except VerificationUnavailable:
+                return await reject(503, "unavailable", "Authentication temporarily unavailable.")
             except (jwt.InvalidTokenError, ValueError, TypeError):
                 return await reject(401, "unauthorized", "A valid access token is required.")
             gate = self.admissions.setdefault(state.actor_id, asyncio.Lock())

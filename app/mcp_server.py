@@ -28,6 +28,7 @@ server = Server[dict[str, Any], Request](
     ),
 )
 _DESCRIPTIONS = {
+    "get_workspace": "Read the signed-in profile and up to 25 users, including the caller.",
     "find_users": "Look up registered members by name. Clarify ambiguous matches before inviting.",
     "check_availability": "Check a time for the caller and all specified members without reserving.",
     "book_appointment": "Reserve a 5-minute to 8-hour meeting. Omit the caller from member_ids.",

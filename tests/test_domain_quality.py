@@ -272,6 +272,81 @@ async def test_history_authorizes_without_hydrating_member_details(
     history.assert_awaited_once()
 
 
+async def test_workspace_is_a_bounded_reader_query_for_the_authenticated_user() -> None:
+    request = audit("get_workspace")
+    actor = s.User(id=request.actor_id, name="Zoe", timezone="America/New_York")
+    colleague = s.User(id=uuid4(), name="Lee", timezone="Asia/Seoul")
+    conn = AsyncMock()
+    rows = MagicMock()
+    conn.execute.return_value = rows
+    rows.mappings.return_value = [actor.model_dump(), colleague.model_dump()]
+    result = await scheduling._read(conn, request, s.GetWorkspace())
+    assert result == s.Workspace(me=actor, users=[actor, colleague])
+    conn.execute.assert_awaited_once()
+    dialect = create_mock_engine("postgresql+psycopg://", MagicMock()).dialect
+    stmt = conn.execute.await_args.args[0].compile(dialect=dialect)
+    validate_read(str(stmt), stmt.params)
+    assert {actor.id, s.DIRECTORY_LIMIT} <= set(stmt.params.values())
+
+    rows.mappings.return_value = [colleague.model_dump()]
+    with pytest.raises(repository.StoredDataError):
+        await scheduling._read(conn, request, s.GetWorkspace())
+    with pytest.raises(ValidationError):
+        s.Workspace(me=actor, users=[colleague])
+    with pytest.raises(ValidationError):
+        s.Workspace(me=actor, users=[actor, actor])
+
+
+@pytest.mark.parametrize(
+    "zone,start",
+    [
+        ("Region/Obsolete", datetime(2031, 1, 1, tzinfo=UTC)),
+        ("../private", datetime(2031, 1, 1, tzinfo=UTC)),
+        ("Asia/Kolkata", datetime(9999, 12, 31, 23, tzinfo=UTC)),
+    ],
+)
+async def test_unreadable_stored_times_are_audited_after_the_read_ends(
+    zone: str, start: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    appointment, actor = uuid4(), uuid4()
+    stored = meeting_at(actor, datetime(2031, 1, 1, tzinfo=UTC)).model_dump(exclude={"members"})
+    stored.update(
+        id=appointment, timezone=zone, start_at=start, end_at=start + timedelta(minutes=30)
+    )
+    rows = MagicMock()
+    rows.mappings.return_value.all.return_value = [stored]
+    reader, writer = AsyncMock(), AsyncMock()
+    reader.execute.side_effect = [rows, []]
+    active = False
+
+    @asynccontextmanager
+    async def transaction(role: str, subject: UUID) -> AsyncIterator[AsyncMock]:
+        nonlocal active
+        assert not active and subject == actor
+        active = True
+        try:
+            yield {"reader": reader, "writer": writer}[role]
+        finally:
+            active = False
+
+    monkeypatch.setattr(scheduling, "transaction", transaction)
+    result = await scheduling.execute(
+        "get_appointment",
+        {"appointment_id": appointment},
+        actor_id=actor,
+        request_id=uuid4(),
+        correlation_id=uuid4(),
+        conversation_id=None,
+        source="api",
+    )
+    assert not result.ok and result.status_code == 503
+    assert result.error and result.error.code == "unavailable"
+    writer.execute.assert_awaited_once()
+    params = writer.execute.await_args.args[0].compile().params
+    assert params["status"] == "unknown" and params["appointment_id"] == appointment
+    assert zone not in str(params) + result.model_dump_json()
+
+
 @pytest.mark.parametrize("writer_fault", ["timeout", "offline"])
 async def test_validation_result_survives_fault_in_audit_writer(
     writer_fault: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

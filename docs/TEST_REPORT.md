@@ -1,20 +1,23 @@
 # Verification report
 
-The 1.5.0 disposable Compose run passed **639 tests** with **97.23% application statement coverage**. The run included 42 tests for the [calendar integration](INTEGRATIONS.md). Ruff, formatting and strict mypy passed. See [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml) for independent CI results.
+The 1.7.0 disposable Compose run passed **671 Python tests** with **97.35% application statement coverage**. The run included 45 tests for the [calendar integration](INTEGRATIONS.md). The frontend passed **15 unit tests** and **17 Chromium tests** including the connected workflow. Ruff, formatting and strict mypy passed. See [GitHub Actions](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/ci.yml) for independent CI results.
 
 ## End-to-end checks
 
 | Check | Observed result |
 |---|---|
-| [Scheduling and retries](../scripts/evaluate.py) | The client discovered 13 MCP tools, checked a missing record, booked via MCP and replayed the operation over REST. Reusing the key with different input returned HTTP 409 and left the booking unchanged. |
+| [Scheduling and retries](../scripts/evaluate.py) | The client discovered 14 MCP tools, checked a missing record, booked via MCP and replayed the operation over REST. Reusing the key with different input returned HTTP 409 and left the booking unchanged. |
 | [Agent and history](../scripts/evaluate.py) | The agent inspected the booking, resolved “it” and requested approval. After confirmation, history contained one booking and one cancellation. |
 | [Calendar relay](../tests/test_calendar_integration.py) | The evaluator signed a notification from the synthetic cancellation. The mock partner returned 401, 429 and two 503 responses. After a queue restart and manual retry, the same event ID reached the partner once. |
+| [Connected calendar](../frontend/e2e/connected.spec.ts) | Chromium created an appointment through REST and cancelled it through the agent after confirmation. The browser displayed the current cancelled record. History contained exactly two committed versions and browser storage contained no live title, ID or token. |
+| [Local calendar](../frontend/e2e/layout.spec.ts) | Checked keyboard focus, partially occupied hours, a five-minute appointment at 23:55, long titles, and opening current details from an earlier message. Separate scenarios cover clock changes and competing tabs. |
 | [Restart](../scripts/demo.py) | The agent retrieved the roster after restart. REST verified the cancelled appointment at version 4. |
 | [Outage recovery](../scripts/recovery.py) | A directory read succeeded during the writer outage. A write returned 503. Deferred audits survived API replacement. After MCP and PostgreSQL restarts, retry and cancellation each committed once. |
+| [PostgreSQL restore](../scripts/recovery.py) | A logical dump restored into a fresh database in the same disposable cluster. The cancelled appointment, two receipts, two committed changes, conversation steps and reader permissions were present. This uses existing database roles and does not exercise a hosted restore or key recovery. |
 
 CI runs the demo planner and simulates model responses in [provider contract tests](../tests/test_live_contract.py). A separate authenticated [Vercel evaluation](HOSTED.md#for-reviewers) also passed discovery, booking, replay, rejection and cancellation against Neon.
 
-To reproduce the CI checks, follow [Develop and verify](../README.md#develop-and-verify). The [test script](../scripts/check.sh) creates and removes its own Compose project. It combines coverage from the test runner, REST, MCP and the agent.
+To reproduce the CI checks, follow [Develop and verify](../README.md#develop-and-verify). Use `DOMESLY_BROWSER_INTEGRATION=1 scripts/check.sh` after [installing the UI dependencies and Chromium](../README.md#run-the-frontend-locally). The [test script](../scripts/check.sh) creates and removes its own Compose project. It combines coverage from the test runner, REST, MCP and the agent.
 
 ## Local benchmarks
 
@@ -22,7 +25,7 @@ These samples used Docker Desktop on one ARM64 Mac with 10 virtual CPUs and abou
 
 | Workload | Revision | Result |
 |---|---|---|
-| [Two replicas per service](../scripts/load_check.py), 60 seconds | `1f838e9` | One winner in each of 240 booking races. No unexpected failures across 1,380 requests. REST and agent workflow p95 were 93.3 ms and 151.2 ms. |
+| [Two replicas per service](../scripts/load_check.py), 60 seconds | 1.7.0 | One winner in each of 240 booking races. No unexpected failures across 1,380 requests. REST and agent workflow p95 were 99.5 ms and 146.7 ms. No database deadlocks or unfinished turns were reported. |
 | [REST capacity](../scripts/capacity_check.py) | `1f838e9` | All 2,176 requests succeeded. Throughput reached 228 requests/s at 16 clients and fell to 160 at 64. Read p95 rose from 107 ms to 985 ms. The two REST processes peaked at 76.9 and 83.3 MiB. |
 | [History pagination](../scripts/history_check.py) | `a9154ff` | After 100,000 reads of one appointment, history lookup p95 was 20.4 ms over 30 samples. Pagination then returned 102 changes without gaps or duplicates. |
 | [Local model](../scripts/live_smoke.py) | `1f838e9` | Two Ollama workflows with Qwen 3.5 4B completed booking previews, confirmation, attendee lookup and REST verification. The second also cancelled the meeting. |

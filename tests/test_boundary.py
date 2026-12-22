@@ -94,6 +94,7 @@ async def test_agent_readiness_checks_live_model_catalog(monkeypatch, scenario, 
     from app.agent import main
     from app.agent.main import app
 
+    monkeypatch.setattr(auth, "verification_key", Ed25519PrivateKey.generate().public_key)
     monkeypatch.setattr(main.db, "ready", AsyncMock(return_value=True))
     monkeypatch.setattr(main, "mcp_ready", AsyncMock(return_value=True))
     monkeypatch.setenv("LLM_PROVIDER", "demo" if scenario == "demo" else "live")
@@ -142,6 +143,7 @@ async def test_ready_probes_overlap_and_cancel_when_deadline_expires(monkeypatch
         finally:
             stopped.add(role)
 
+    monkeypatch.setattr(auth, "verification_key", Ed25519PrivateKey.generate().public_key)
     monkeypatch.setattr(web.db, "ready", hanging)
     monkeypatch.setattr(web, "PROBE_TIMEOUT", 0.05)
     async with (

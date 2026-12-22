@@ -21,7 +21,7 @@ export type HistoryEntry = {
 export type Step = {
   turn_id: string
   step: number
-  event: { tool?: string | null; summary?: string; status?: string }
+  event: { tool?: string | null; summary?: string; status?: string; result?: { id?: string } }
   created_at: string
 }
 export type Reply = {
@@ -34,7 +34,8 @@ export interface Service {
   mode: 'demo' | 'live'
   me: User
   users: User[]
-  list(from: Date, to: Date): Promise<Meeting[]>
+  get(id: string, signal?: AbortSignal): Promise<Meeting>
+  list(from: Date, to: Date, signal?: AbortSignal): Promise<Meeting[]>
   available(slot: Slot, memberIds: string[]): Promise<boolean>
   book(data: Booking): Promise<Meeting>
   reschedule(item: Meeting, slot: Slot): Promise<Meeting>
@@ -47,7 +48,7 @@ export interface Service {
   ): Promise<Meeting>
   history(item: Meeting): Promise<HistoryEntry[]>
   start(): Promise<string>
-  send(id: string, message: string, proposalId?: string): Promise<Reply>
+  send(id: string, message: string, proposalId?: string, turnKey?: string): Promise<Reply>
   runs(id: string): Promise<Step[]>
 }
 export type MeetingTarget = { item: Meeting } | { date: Date }
