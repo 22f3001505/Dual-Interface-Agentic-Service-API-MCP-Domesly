@@ -16,8 +16,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import PROJECT_TITLE
-from app.integrations import unique_fields
 from app.integrations.queue import DeliveryQueue, EventConflict, QueueFull
+from app.json_fields import unique_fields
 
 PATH = "/webhooks/calendar"
 MAX_BODY = 4096

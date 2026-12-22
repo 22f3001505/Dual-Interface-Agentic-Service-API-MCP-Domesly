@@ -1,11 +1,12 @@
-*
-!app/
+# Only Python sources, migrations and runtime tools belong in the build context.
+**
 !app/**/*.py
-!scripts/
-!scripts/*.py
-!migrations/
 !migrations/**/*.py
+!migrations/versions/*.sql
+!scripts/__init__.py
+!scripts/accounts.py
+!scripts/bootstrap.py
+!scripts/retention.py
 !alembic.ini
 !uv.lock
 !pyproject.toml
-!migrations/versions/*.sql

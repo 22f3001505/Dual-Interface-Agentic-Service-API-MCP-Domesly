@@ -576,5 +576,3 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
     </dialog>
   )
 }
-
-export default MeetingDialog

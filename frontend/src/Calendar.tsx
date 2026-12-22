@@ -5,7 +5,7 @@ import { dayBlocks, minute, openHalves } from './timeline'
 import { at, repeatedTime, dateKey, isOn, monthGrid, timeRange, nextSlot, type View } from './dates'
 import type { Meeting, MeetingTarget } from './types'
 
-export type Filter = 'mine' | 'invited' | 'cancelled'
+type Filter = 'mine' | 'invited' | 'cancelled'
 export type Filters = Record<Filter, boolean>
 const labels: Record<Filter, string> = { mine: 'My meetings', invited: 'Invitations', cancelled: 'Cancelled' }
 export const category = (item: Meeting, me: string): Filter =>

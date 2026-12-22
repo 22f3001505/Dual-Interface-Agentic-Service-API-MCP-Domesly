@@ -12,7 +12,7 @@ from uuid import UUID
 
 import httpx
 
-from app.integrations import unique_fields
+from app.json_fields import unique_fields
 
 _MAX_GRANT_BYTES = 16_384
 _MAX_DELAY = 2**31

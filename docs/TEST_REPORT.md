@@ -22,7 +22,24 @@ The 1.8.1 disposable Compose run passed **741 Python tests** with **97.45% appli
 
 CI runs the demo planner and simulates model responses in [provider contract tests](../tests/test_live_contract.py). A separate authenticated [Vercel evaluation](HOSTED.md#for-reviewers) also passed discovery, booking, replay, rejection and cancellation against Neon.
 
-To reproduce the CI checks, follow [Develop and verify](../README.md#develop-and-verify). Use `DOMESLY_BROWSER_INTEGRATION=1 scripts/check.sh` after [installing the UI dependencies and Chromium](../README.md#run-the-frontend-locally). The [test script](../scripts/check.sh) creates and removes its own Compose project. It combines coverage from the test runner, REST, MCP and the agent.
+## Reproduce the checks
+
+Run these commands from the repository root with [the development prerequisites](../README.md#develop-and-verify) and Node.js 22.12 or newer.
+
+```sh
+uv sync --locked
+uv run --frozen ruff check .
+uv run --frozen ruff format --check .
+uv run --frozen mypy app scripts
+uv run --frozen pip-audit --local --progress-spinner off
+npm --prefix frontend ci
+npm --prefix frontend test
+npm --prefix frontend run build
+(cd frontend && npx playwright install chromium)
+DOMESLY_BROWSER_INTEGRATION=1 scripts/check.sh
+```
+
+The [test script](../scripts/check.sh) creates and removes its own Compose project. It combines coverage from the test runner, REST, MCP and the agent. To run only the standalone browser scenarios after installing Chromium, use `npm --prefix frontend run e2e`. For public checks, follow the [hosted guide](HOSTED.md#public-checks).
 
 ## Local benchmarks
 
@@ -30,12 +47,9 @@ These samples used Docker Desktop on one ARM64 Mac with 10 virtual CPUs and abou
 
 | Workload | Revision | Result |
 |---|---|---|
-| [REST capacity](../scripts/capacity_check.py) | 1.8.1 | All 2,176 requests succeeded. Read p95 was 61 ms at 16 clients and 481 ms at 64. Throughput fell from 518 to 334 requests/s. Both REST processes peaked at 75.5 MiB. The agent quota admitted exactly 59 of 80 burst requests. The previous run shows how much these local measurements can vary. |
-| [REST capacity](../scripts/capacity_check.py) | 1.8.0 | All 2,176 requests succeeded. At 16 clients throughput was 246 requests/s with 107 ms read p95. At 64 clients it fell to 116 requests/s with 1,400 ms read p95. The agent burst admitted 59 reads and rate-limited 21 as expected. The two REST processes peaked at 80.6 and 83.2 MiB. No deadlocks or unfinished turns were reported. |
+| [REST capacity](../scripts/capacity_check.py) | 1.8.1 | All 2,176 requests succeeded. Read p95 was 61 ms at 16 clients and 481 ms at 64. Throughput fell from 518 to 334 requests/s. Both REST processes peaked at 75.5 MiB. The agent quota admitted exactly 59 of 80 burst requests. |
 | [Two replicas per service](../scripts/load_check.py), 60 seconds | 1.7.0 | One winner in each of 240 booking races. No unexpected failures across 1,380 requests. REST and agent workflow p95 were 99.5 ms and 146.7 ms. No database deadlocks or unfinished turns were reported. |
-| [REST capacity](../scripts/capacity_check.py) | `1f838e9` | All 2,176 requests succeeded. Throughput reached 228 requests/s at 16 clients and fell to 160 at 64. Read p95 rose from 107 ms to 985 ms. The two REST processes peaked at 76.9 and 83.3 MiB. |
 | [History pagination](../scripts/history_check.py) | `a9154ff` | After 100,000 reads of one appointment, history lookup p95 was 20.4 ms over 30 samples. Pagination then returned 102 changes without gaps or duplicates. |
-| [Local model](../scripts/live_smoke.py) | `1f838e9` | Two Ollama workflows with Qwen 3.5 4B completed booking previews, confirmation, attendee lookup and REST verification. The second also cancelled the meeting. |
 
 Use Docker Compose 2.24.4 or later for the replica overrides. Run each benchmark separately after `uv sync --locked` to avoid competing for resources.
 

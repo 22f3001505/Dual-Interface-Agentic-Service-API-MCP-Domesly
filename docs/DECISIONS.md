@@ -1,121 +1,67 @@
 # Engineering decisions
 
-## 1 · Keep the scheduling rules together
+The [architecture diagrams](ARCHITECTURE.md) show the service boundaries and request flow. These decisions explain how the implementation handles contention, partial failures and untrusted inputs.
 
-Use a single Python package with separate REST, MCP and agent entry points. Both scheduling adapters dispatch to `scheduling.execute` and the same Pydantic contracts. FastAPI provides OpenAPI. The [MCP SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x) provides protocol framing, initialization, tool discovery, invocation and JSON Schema support. The pinned v1.30.0 client and server use the [2025-11-25 Streamable HTTP protocol](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). This is the tested interoperability target. Protocol upgrades require contract tests.
+## Service boundaries and contracts
 
-Separate processes allow direct API use during a planner outage. They increase the total number of database connections. A single image keeps releases aligned. Compose builds that image once through `bootstrap`. Each service uses its own startup command.
+REST and MCP share Pydantic contracts and `scheduling.execute`. FastAPI generates OpenAPI. The [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x) handles discovery, JSON Schema and invocation. Contract tests target SDK 1.30.0 and [Streamable HTTP 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Run them before upgrading either side.
 
-## 2 · Make overlaps a database invariant
+Compose builds one image through `bootstrap` and starts REST, MCP and the agent separately. REST stays available during planner outages. Each process needs its own connection budget. The agent has no scheduler table privileges and releases database connections before network calls. Discovery and tool calls share one MCP session and HTTP pool per actor and turn. After a transport failure, a safe retry or reconciliation opens a new connection with the same actor, correlation ID and operation key.
 
-Availability checks are useful for planning. Concurrent users can both see a free slot. PostgreSQL compares the attendee and the half-open range for every active reservation through a GiST exclusion constraint. A second overlapping transaction fails, including when organizers differ. A slot per person costs extra writes. It also makes cancellation and member removal easy to inspect. An application lock would need coordination across both processes.
+Each MCP process builds tool definitions and Pydantic validators once. Discovery returns a deep copy to isolate callers. The adapter checks the response envelope and validates successful outputs before serializing both text and structured content. Contract tests check both encodings against the advertised schema, saving a full schema traversal on each request.
 
-A reschedule locks one parent row. A composite foreign key cascades times to every attendee. On any conflict the change, operation claim and success audit event roll back together. Successful edits increment `version`. Direct clients can pass `expected_version`. The agent attaches it to existing-meeting changes.
+HTTP handling rejects ambiguous headers, repeated scalar parameters, duplicate decoded JSON keys and unknown fields. The extra parsing pass is bounded by a 64 KiB body limit. Cancellation accepts `{}` but rejects misspelled or non-integer version preconditions.
 
-## 3 · Use bounded Core expressions and PostgreSQL parsing
+## Query safety and read performance
 
-[SQLAlchemy Core](https://docs.sqlalchemy.org/en/20/core/sqlelement.html) makes bound values, joins and transaction boundaries explicit. [Psycopg](https://www.psycopg.org/psycopg3/docs/basic/params.html) supplies async PostgreSQL connections. [pglast](https://pglast.readthedocs.io/en/latest/) provides a PostgreSQL parse tree for the read guard. It preserves PostgreSQL-specific operators and casts without translating to another dialect. That choice adds a native dependency. Its AST and the driver placeholder convention are pinned and tested.
+[SQLAlchemy Core](https://docs.sqlalchemy.org/en/20/core/sqlelement.html) binds parameters and exposes transaction boundaries. [Psycopg](https://www.psycopg.org/psycopg3/docs/basic/params.html) provides async connections. The read guard uses [pglast](https://pglast.readthedocs.io/en/latest/) to inspect PostgreSQL operators and casts directly. This adds a native dependency. Tests cover the parser tree and driver placeholders. [Database grants, timeouts and row limits](SECURITY.md#database-access) apply independently.
 
-Reads use repeatable snapshots across appointment and member queries. Writes use read committed so a worker waiting for a duplicate key can see the winning operation in its next statement. PostgreSQL grants, timeouts and row limits remain independent of parsing.
+Repeatable reads keep appointment and member queries consistent. Writes use read committed so a worker waiting on a duplicate key can see the winner on its next statement.
 
-## 4 · Recover lost responses by identity
+Calendar pages seek by `(start_at, id)` and recheck visibility each time. One extra parent row signals continuation. Each page loads members for at most 100 meetings. The eight-hour duration constraint bounds the indexed start-time search. An exact end-time check retains meetings crossing the left edge of the requested window. Reader policies check the caller’s own membership first to avoid repeated function calls.
 
-A key is unique per actor. A saved fingerprint covers the tool, defaulted arguments, sorted guest IDs and UTC instants. A replay returns the original snapshot even if the meeting later changed. Clients wanting current data should fetch the appointment. A failed transaction leaves no committed key, so the key can be reused after a confirmed rejection.
+Migration `0005` puts status before version in the history index. Reverse scans can seek directly to committed changes and skip access events. The extra column costs space and write work, and replacing the index can block writes.
 
-For messages the turn ID is derived from the conversation ID and message key. A turn can make several reads and one change. Its mutation ID is derived from the turn ID. A lost response triggers a lookup of that operation under the same actor. An absent result cannot establish rollback while another transaction is running. The reply reports uncertainty and gives the operation ID. This avoids automatic retries of an uncertain write. The trade-off is storage for snapshots and the need for operator review after some failures.
+## Concurrent scheduling
 
-## 5 · Delegate planning, constrain execution
+Availability can change before booking. A PostgreSQL GiST exclusion constraint rejects overlapping half-open time ranges for the same attendee across organizers and processes. One active reservation per attendee costs extra writes but makes cancellation and member removal explicit. A reschedule locks the parent and cascades the new times through a composite foreign key.
 
-The live provider selects function calls from discovered schemas. The runtime authorizes tools, validates proposals, handles confirmations, reconciles outcomes and renders replies from verified data. This produces predictable, testable answers with less language variety. The offline planner exercises the same path using deterministic examples. It has a smaller vocabulary.
+To reduce deadlocks, writers acquire transaction-scoped advisory locks in sorted order for affected participants and UTC dates, including both windows of a move. A midnight end excludes the next day. Keys combine a 40-bit UUID prefix with a 22-bit date ordinal. Collisions and disjoint slots on the same day can cause extra waiting. The exclusion constraint uses full UUIDs and exact times. A deadlock returns a retryable service error, while an overlap returns a scheduling conflict.
 
-A short Postgres lease prevents overlapping turns. Structured state stores verified IDs and exact pending changes. This removes the need for a distributed cache in the local deployment. Requests to a busy conversation receive 409. Another process can recover an expired lease on the next request without replaying the old action.
+The scheduler checks `expected_version` under the row lock and increments the version on success. Direct clients can omit the precondition. The agent supplies it for existing meetings. After the last database wait, the writer rechecks the original and proposed starts. A late failure rolls back the change, operation record and audit event together. The check cannot guarantee when the physical commit or response will arrive.
 
-## 6 · Keep assessment identities local
+## Planning and approval
 
-A short-lived Ed25519 token ties each request to a registered synthetic user. Only the operator job receives the signing key. This lets the reviewer demonstrate ownership checks without registering a third-party account. The operator can mint any demo identity. A public service would use a trusted identity provider, scoped authorization, audited provisioning, rotation, TLS and a deployment-specific MCP authorization flow.
+The [demo and live planners](AGENT.md) share a runtime. It authorizes discovered tools, validates arguments and renders replies from verified results. The demo grammar limits phrasing. Live planning accepts broader language, with explicit approval for every write.
 
-## 7 · Require a durable audit destination for successful reads
+The planner can supply names privately. MCP directory lookups resolve them to IDs. A complete availability result can supply the exact roster and window for a title-only proposal. The runtime checks both again if they change. A missing resolved guest gets one correction within the step budget, then a clarification. This can add a turn when an omission was intentional.
 
-The reader completes its own scoped PostgreSQL transaction. Successful reads try to persist an audit record in a separate transaction with a 500 ms budget. On error or timeout the service attempts a volume-backed queue insert under a separate one-second deadline. The service logs the fallback outcome. It releases a successful read only after one destination acknowledges the event. A disabled, full or unreachable queue during a writer outage makes the read unavailable. Existing errors keep their status. Recovery deduplicates on the same event UUID. Scheduling writes still commit with their audit records in the same transaction.
+The agent preserves the version the user saw in a meeting, unique calendar entry or committed result. A roster or history read cannot silently refresh it. This protects a clock-only move if another client changes the date. An ID-only edit requires review. An incomplete move shows the current meeting with the clarification.
 
-## 8 · Reuse MCP transport within each turn
+A random proposal ID binds each decision to a specific preview. The runtime checks it under the conversation lock before reserving a turn. A delayed decision for a replaced or consumed preview returns a conflict. An identical retry of a completed decision with the original key returns its saved reply.
 
-Discovery and tool calls use one SDK session and one HTTP pool per actor and turn. A failed or timed-out transport is closed. Safe retries and post-write reconciliation open a new connection using the same actor, correlation ID and operation key. No session or token is shared across turns.
+## Idempotency and crash recovery
 
-## 9 · Precompute protocol contracts and separate readiness probes
+Operation keys are scoped to the actor. The fingerprint includes the tool, defaulted arguments, sorted guest IDs and UTC instants. Replays return the original snapshot even after later edits or the start time. Fetch the meeting for current data. A confirmed rollback leaves the key available. The conversation ID and message key determine the turn ID, which determines the single allowed mutation ID.
 
-Build all MCP definitions once per MCP process. Each discovery receives a deep copy so a caller or SDK cache cannot modify a later response. The adapter checks the success or failure envelope and validates successful payloads with the compiled Pydantic model that defines each output schema. It serializes the validated values to both text and structured content. Contract tests check both encodings against the advertised schema. This avoids walking the full schema in Python on the event loop for every calendar page.
+A PostgreSQL lease serializes turns without a separate cache. Competing messages receive HTTP 409. Renewal, logging and checkpointing share a per-turn lock and check ownership against the database clock under a row lock. Renewing every five seconds adds traffic but limits recovery delay. A pause beyond 15 seconds can interrupt a healthy worker.
 
-The shared HTTP factory accepts a readiness function. The scheduler checks both database roles concurrently. Only the agent imports the planning and MCP client dependencies and probes the model catalog. An overall three-second deadline leaves time for the Docker health client to receive an unavailable response.
+The scheduler and agent commit separately. The agent saves a private checkpoint before submission and a verified receipt alongside the public step summary. It commits the reply, state, terminal step and lease release together. The temporary receipt duplicates sensitive appointment data, so it stays in actor-scoped conversation storage and out of the activity log.
 
-## 10 · Reject ambiguous changes at the transport boundary
+After expiry, a worker or the next authenticated message can take ownership. An explicitly empty checkpoint proves no write was staged. A valid receipt restores the reply without storing a token. Otherwise, an authenticated worker checks the operation through MCP against the staged request. A missing result can mean another transaction is still running. Unverified writes and legacy turns with a null checkpoint remain uncertain. The agent never automatically resubmits a write. See [recovery and limits](AGENT.md#bounds-and-recovery).
 
-HTTP requests can repeat headers and scalar query parameters. Multiple JSON fields can also decode to the same name. Reject those ambiguities before calling the scheduling service. Checking object keys adds a parsing pass over a body capped at 64 KiB. Existing clients can still send an empty JSON object on cancellation. Unexpected body fields, misspelled version options and non-integer preconditions fail validation. The scheduler continues to check versions under the appointment row lock.
+## Identity, auditing and retention
 
-## 11 · Verify the proposed participants
+Only the operator job holds the Ed25519 signing key. Short-lived tokens map to registered accounts in one active directory. Separate UUIDv4 identities keep managed users from inheriting sample history. Removing an account preserves historical references. Changing its generation invalidates outstanding tokens once every replica updates. Operators must block stale deployments. The operator can mint any demo identity, so public use needs trusted identity provisioning, scoped authorization, TLS, rotation and a deployment-specific MCP authorization flow.
 
-A model can find someone correctly, then omit them from the booking call. The live planner receives the resolved identifiers as choices. The runtime checks the requested window and guest list against the availability observation and calls the tool again if necessary. A missing resolved guest gets one planning correction inside the existing step budget. Repeated omissions lead to clarification. This favors a clarification when an intentional omission cannot be distinguished from a model mistake. The user still approves the exact live proposal before any write.
+Writes and their success audits commit together. A successful read needs a separate audit acknowledgment from PostgreSQL within 500 ms or the volume-backed queue within a further second. If both fail, the service withholds the result and returns 503. Existing errors keep their status. Queue recovery deduplicates by event UUID. This trades read availability for a durable audit record.
 
-## 12 · Bind a human decision to one preview
+Only operators can run [retention](SECURITY.md#operator-retention). A dry run estimates one bounded batch. Apply selects eligible rows again and skips locked rows. Expiring snapshots while retaining operation keys prevents duplicate execution after data removal.
 
-A conversation serializes work, but two clients can display different previews at the same time. Store a random proposal ID with the original preview and require it on the decision. Check the binding under the conversation lock before reserving a new turn. Replaying a consumed or replaced preview returns a conflict. Replaying the completed decision itself returns its original result. This distinction requires a client change and prevents a delayed approval from targeting a newer request.
+## Traffic limits and deployment checks
 
-## 13 · Recover across the two commit boundaries
+Each authenticated request reserves capacity through a PostgreSQL upsert. Each actor has a rolling one-minute budget of 60 requests to the agent and 600 each to REST and MCP. Each budget row stores at most that many timestamps. A process queues competing updates for the same actor before pool checkout and releases the lock after admission. This costs a transaction per request. A timeout returns 503 because the charge may have committed. Other storage failures fall back to local enforcement, weakening aggregate limits across replicas.
 
-The agent has no scheduler table privileges. It checkpoints its intended change before submission, then calls the MCP tool with a deterministic operation ID. The reply, state, lease release and terminal step share one agent transaction. After a crash, one worker takes a new deadline for the old turn. Each step checks the active turn and deadline under lock. Recovery reads the operation through MCP without holding a database connection and verifies the stored result against the checkpoint. Missing evidence yields an unknown outcome. No automatic retry creates another appointment.
+Readiness probes run concurrently under a three-second deadline. The scheduler checks both database roles. Only the live agent checks the model catalog. Concurrent probes share a request and cache success for 60 seconds per process. Configuration changes invalidate the cache and failed checks retry on the next probe. A fresh outage can remain hidden for a minute. The [live smoke test](AGENT.md#verify-with-ollama) exercises inference.
 
-Since 1.4.1 a new turn starts with an explicitly empty checkpoint. If recovery observes it under the conversation lock, the old worker has yet to stage any change. Taking the new lease prevents the old worker from staging one later. The agent can report the interruption without directing the caller to a nonexistent operation. A legacy running turn with a null checkpoint still needs the conservative unknown outcome.
-
-## 14 · Order reservations before enforcing exact conflicts
-
-PostgreSQL's range exclusion constraint protects the calendar even when multiple processes issue writes. A mixed run revealed a deadlock while competing bookings returned the expected HTTP outcomes. The writer now obtains transaction-scoped advisory locks in sorted order for each affected participant and UTC date before inserting or moving reservations. Moving an appointment covers the original and new dates. A half-open range ending at midnight excludes the following date. Each key combines a 40-bit UUID prefix and a 22-bit date ordinal. Collisions can introduce harmless extra waiting. Disjoint appointments on the same participant-day also serialize. The full UUID and precise time range remain subject to the exclusion constraint. A deadlock returns a retryable service error, never a claim that a slot is occupied.
-
-## 15 · Seek through visible calendar rows
-
-A cursor represents an ordered position in `(start_at, id)`. Every request rechecks visibility. Read one extra parent row to detect continuation and hydrate at most 100 meetings per page. For time filters the eight-hour database constraint gives a safe lower bound on indexed start times. Keep the exact end-time comparison for meetings that span the left edge. Reader policies first match the caller’s own membership and avoid repeated function calls for that row.
-
-## 16 · Recheck deadlines after database waits
-
-An upcoming meeting can begin while a request waits for a participant lock, an index entry or its audit write. Recheck the old and proposed starts after the final awaited statement and before leaving the transaction. A late rejection rolls back the mutation, operation snapshot and success audit together. A verified replay of a previous commit returns its original snapshot even after the start. The check cannot guarantee the physical time of the final commit or response delivery.
-
-## 17 · Keep the version that the user saw
-
-A clock-only change uses the selected meeting's local date. A second client can change that date between the list and the edit. Preserve the version from a full meeting, unique calendar entry or committed result. The runtime compares it before an automatic edit. The scheduler checks the precondition again inside its transaction. Roster and history reads can preserve the version of the same meeting but cannot silently refresh it. A direct change from an ID-only selection needs a preview. An incomplete move from an ID-only selection shows the current meeting with the clarification.
-
-## 18 · Separate committed changes from access traffic in the history index
-
-The appointment history query requests the newest committed changes and excludes operational events. An index on appointment and version alone requires filtering reads of the same version. Revision 0005 inserts status into the index before version. This lets the bound query seek directly to the committed range and scan it backwards. The extra indexed column adds write and storage cost. The migration replaces the old index and can block writes during the build.
-
-## 19 · Bound live readiness traffic
-
-Concurrent readiness probes can share one model catalog request and reuse a successful match for 60 seconds per agent process. A changed model, credential, endpoint or inference setting invalidates the previous result. A failure is eligible for retry on the next probe. An outage immediately after success may take up to a minute to become visible on the readiness endpoint. The separate live smoke measures actual inference.
-
-## 20 · Separate preview inputs from the scheduling contract
-
-The live planner can supply guest names in one response. The adapter converts them to MCP directory calls. The policy layer compares verified IDs against the request before any preview. A successful availability check for all resolved guests can bind its exact window and roster for the next proposal. The model can then supply just a title. All scheduling arguments still pass through discovery, schema validation and authorization. A model can still misunderstand unfamiliar phrasing, so live writes require explicit approval.
-
-## 21 · Renew short leases while a turn is active
-
-The agent renews ownership every five seconds using a 15-second database deadline. Renewal, logging and checkpointing share a per-turn lock. Each checks ownership in a short transaction using the database clock after taking the row lock. The extra database traffic reduces the wait for recovery when a worker dies. A pause lasting beyond the deadline can interrupt a healthy worker. After expiry, the maintenance worker or the next authenticated message can recover the existing turn. Neither resubmits the write.
-
-## 22 · Bound shared state and retain replay keys
-
-Replicas reserve one request at a time in an actor-scoped row using a PostgreSQL conflict update. The row keeps only the last 60 or 600 timestamps according to the service. Admission adds one transaction to authenticated requests. PostgreSQL serializes updates to a single budget row. Each process queues competing updates for that actor before borrowing connections. Only admission runs under the lock. A timeout returns 503 because the charge may have committed. Other database failures temporarily leave processes with local enforcement. This preserves service during a writer outage while weakening aggregate limits.
-
-Retention uses bounded operator-selected batches. Expiring only the result preserves the evidence needed to reject a second execution with the same operation key. Application roles cannot prune history. A successful dry run gives an upper bound for one batch at that moment. The apply step selects eligible rows again and skips locks.
-
-## 23 · Retain evidence until the conversation reply commits
-
-The scheduler transaction and the conversation transaction can finish independently. The runtime writes a verified result into private, actor-scoped conversation storage while appending the public summary. A worker that sees a valid receipt can reconstruct the reply and clear the checkpoint without retaining a bearer token. If storage fails before this receipt exists, an authenticated MCP lookup is still necessary. An unverifiable result cannot justify reporting success.
-
-The cost is a temporary second copy of the appointment and additional database work on each verified change. The receipt can include the title and roster, so it must share conversation privacy controls and stay out of the activity log.
-
-## 24 · Separate operator identities from public samples
-
-Each installation has one active directory. Explicit configuration requires distinct UUIDv4 identities so a sample user cannot acquire a managed account’s history. Removed accounts lose access after rollout. Keeping the database rows preserves the identity referenced by old meetings and audits. A generation change invalidates all outstanding tokens for that account once every replica has adopted the new directory. Operators must prevent access to stale deployments. This design suits a small controlled workspace. It does not provide self-service registration or instant distributed revocation.
-
-## 25 · Verify the public demo independently
-
-The public workflow uses anonymous requests and temporary browser profiles. It can test assets, expected authentication failures, the sample assistant and the simulated integration without storing a signing key. Authenticated MCP and agent changes remain a separate operator test with traceable synthetic appointments.
-
-The HTML shell is small and served fresh. Two releases can have identical sizes and deployment timestamps even when their bundle URLs change. The server ignores previous validators for the shell and retains immutable caching for the content-hashed assets.
+[Public checks](HOSTED.md#public-checks) use temporary browser profiles to verify assets, authentication boundaries, the sample assistant and the simulated integration without a signing key. Authenticated tests use traceable synthetic appointments. The server ignores cache validators for HTML because releases can share sizes and timestamps while referencing different bundles. Content-hashed assets retain immutable caching.

@@ -71,6 +71,35 @@ PY
 unset TOKEN KEY
 ```
 
+## Start a conversation
+
+With Compose running, ask about availability and retrieve the recorded steps. The agent exposes [Swagger UI](http://127.0.0.1:8002/docs) and [OpenAPI JSON](http://127.0.0.1:8002/openapi.json).
+
+```sh
+TOKEN=$(docker compose run --rm -T --no-deps bootstrap token Alice)
+BASE=http://127.0.0.1:8002/api/v1/conversations
+CID=$(curl -fsS "$BASE" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"timezone":"Asia/Kolkata"}' \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')
+
+curl -fsS "$BASE/$CID/messages" -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
+  -H 'Content-Type: application/json' -d '{"message":"Is Rahul free tomorrow at 3 PM?"}'
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/$CID/runs"
+unset TOKEN
+```
+
+| Relative to `/api/v1/conversations` | Contract |
+|---|---|
+| `POST` | Optional `timezone`. Returns `id`, `timezone` and `expires_at`. |
+| `POST /{id}/messages` | Send `{"message":"…"}` and a UUID `Idempotency-Key`. Returns `turn_id`, `reply`, `status` and nullable `proposal_id`. |
+| `GET /{id}/messages` | History for the caller. `limit` and `offset` count whole turns. |
+| `GET /{id}/runs` | Sanitized chronological events within a page. `limit` and `offset` count steps. |
+
+**Confirming a change** requires the `proposal_id` returned with that specific preview. For example, send `{"message":"yes","proposal_id":"f4929166-aa0b-47c0-b427-770b5e3219b1"}` with the real preview ID and a fresh message key. Send `"no"` with the same field to decline. Each preview lasts five minutes. Stale or missing IDs on a pending decision return HTTP 409. A client should attach the ID of the preview the user saw, even if another tab shows a newer one.
+
+Use a fresh key for each new message or scheduling mutation. Retry a particular request with its original key and body. A `completed` turn can contain a clarification or rejection. For `unknown` outcomes, check the operation ID in the reply before requesting another change.
+
 ## Operation reference
 
 All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON object with the same path, query and body fields combined. Path placeholders are UUIDs. A time window consists of `start_at`, `end_at` and `timezone`.

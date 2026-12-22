@@ -1,25 +1,37 @@
+# Local configuration, credentials and stored data
 .env
+.env.*
+!.env.example
+.domesly/
+.vercel/
+*.pem
+*.key
+*.p12
+*.dump
+events.db
+events.db-*
+
+# Python environments and test output
 .venv/
 .bootstrap*/
 .contract
 .coverage*
+htmlcov/
 *.py[cod]
 __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.DS_Store
-*.log
-*.zip
-*.bundle
-htmlcov/
-.vercel/
-.env.*
-!.env.example
-.domesly/
-events.db
-events.db-*
+
+# Calendar build and browser tests
 frontend/node_modules/
 frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
+
+# Local logs and archives
+.DS_Store
+.artifacts/
+*.log
+*.zip
+*.bundle

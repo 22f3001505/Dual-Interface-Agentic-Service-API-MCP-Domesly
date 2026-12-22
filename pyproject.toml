@@ -28,7 +28,7 @@ measurement = ["coverage>=7.10"]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=1",
-    "pytest-cov>=6",
+    { include-group = "measurement" },
     "ruff>=0.14",
     "mypy>=1.18",
     "types-jsonschema",

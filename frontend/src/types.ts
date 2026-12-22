@@ -2,7 +2,7 @@ export type User = { id: string; name: string; timezone: string }
 export type GuestRole = 'required' | 'optional'
 export type Member = Pick<User, 'id' | 'name'> & { role: 'organizer' | GuestRole }
 export type Slot = { start_at: string; end_at: string; timezone: string }
-export type Booking = Slot & { title: string; member_ids: string[] }
+type Booking = Slot & { title: string; member_ids: string[] }
 export type Meeting = Slot & {
   id: string
   title: string
