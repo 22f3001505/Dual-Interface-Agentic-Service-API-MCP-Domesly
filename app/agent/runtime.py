@@ -26,6 +26,7 @@ from app.agent.intent import (
     cancel_id,
     cancel_request,
     clarify,
+    future_request,
     guest_lookup,
     guest_names,
     inspection_request,
@@ -379,6 +380,13 @@ class Agent:
             select_focus(turn.state, arguments["appointment_id"])
         elif action.name == "list_appointments":
             meetings = data["appointments"]
+            if future := future_request(turn):
+                meetings = [m for m in meetings if datetime.fromisoformat(m["start_at"]) > turn.now]
+                if future == "next":
+                    meetings = meetings[:1]
+                    data = {"appointments": meetings}
+                else:
+                    data = {**data, "appointments": meetings}
             first_page = action.arguments.get("offset", 0) == 0 and not arguments.get("cursor")
             if (
                 len(meetings) == 1

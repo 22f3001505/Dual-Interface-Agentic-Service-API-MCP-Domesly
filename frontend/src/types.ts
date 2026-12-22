@@ -21,7 +21,13 @@ export type HistoryEntry = {
 export type Step = {
   turn_id: string
   step: number
-  event: { tool?: string | null; summary?: string; status?: string; result?: { id?: string } }
+  event: {
+    recovered?: boolean
+    tool?: string | null
+    summary?: string
+    status?: string
+    result?: { id?: string }
+  }
   created_at: string
 }
 export type Reply = {

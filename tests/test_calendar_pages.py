@@ -11,6 +11,8 @@ from pydantic import ValidationError
 from app.agent.calendar_pages import cap_calendar_page
 from app.agent.client import ToolUnavailable
 from app.agent.contracts import verified
+from app.agent.demo import DemoProvider
+from app.agent.providers import LiveProvider
 from app.agent.runtime import Agent
 from app.agent.state import ConversationState
 from app.agent.turn import QUESTIONS, Action, Turn
@@ -79,6 +81,45 @@ async def test_calendar_paging_keeps_window_and_never_selects_a_lone_last_row():
     assert "no next page" in await runtime.execute(turn("Show more", request.state))
     assert runtime.client.call.await_count == 3
     runtime.provider.choose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("provider", [DemoProvider, LiveProvider])
+@pytest.mark.parametrize("first,count,more", [(1, 2, True), (2, 2, True), (1, 1, False)])
+async def test_next_meeting_selects_only_the_first_future_start(provider, first, count, more):
+    runtime = agent([], [page(first, count, more=more)])
+    runtime.provider = provider()
+    request = turn("What’s my next meeting?", {"last_appointment_id": str(uuid4())})
+    request.now += timedelta(minutes=45)
+    reply = await runtime.execute(request)
+    assert runtime.client.call.await_args.args[0] == Action(
+        "list_appointments",
+        {"limit": 2, "status": "scheduled", "start_at": "2030-05-06T09:45:00Z"},
+    )
+    assert "Next page" not in reply and "Meeting 1" not in reply and "Meeting 3" not in reply
+    if count == 1:
+        assert reply == "No matching meetings." and request.state == {}
+    else:
+        assert "Meeting 2" in reply
+        assert request.state == {
+            "last_appointment_id": str(UUID(int=2)),
+            "last_appointment_version": 1,
+        }
+
+
+async def test_upcoming_meetings_skip_ongoing_and_keep_the_verified_cursor():
+    first = page(1, 10, more=True)
+    runtime = agent([], [first, page(11, 1)])
+    runtime.provider = DemoProvider()
+    request = turn("Show my upcoming meetings")
+    request.now += timedelta(minutes=45)
+    reply = await runtime.execute(request)
+    assert "Meeting 1 (scheduled)" not in reply and "Meeting 2 (scheduled)" in reply
+    assert reply.count("(scheduled)") == 9 and "Next page" in reply
+    assert "last_appointment_id" not in request.state
+    assert request.state["calendar_page"]["cursor"] == first["data"]["next_cursor"]
+    follow = turn("Show more", request.state)
+    assert "Meeting 11" in await runtime.execute(follow)
+    assert follow.state == {}
 
 
 async def test_planner_answer_replaces_offset_with_cursor_and_expires_on_other_message():

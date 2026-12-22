@@ -120,7 +120,9 @@ async def test_cancellation_binding_and_optimistic_version():
     assert "secret" not in json.dumps(client.events)
 
 
-@pytest.mark.parametrize("reply", ["Yes.", "Yes?", "No.", "Yes, and add Bob.", "Who is attending?"])
+@pytest.mark.parametrize(
+    "reply", ["Yes.", "Yes?", "No.", "Decline.", "Yes, and add Bob.", "Who is attending?"]
+)
 async def test_confirmation_expires_or_is_cleared(reply):
     client = Stub(ok(MEETING), ok({"members": MEETING["members"]}))
     first = turn("Cancel it.", REFERENCE)
@@ -128,6 +130,8 @@ async def test_confirmation_expires_or_is_cleared(reply):
     followup = turn(reply, first.state)
     if reply == "Yes.":
         followup.now += timedelta(minutes=6)
-    await client.agent().execute(followup)
+    response = await client.agent().execute(followup)
+    if reply == "Decline.":
+        assert "won't make that change" in response
     assert "pending_action" not in followup.state
     assert all(c.name != "cancel_appointment" for c in client.calls)

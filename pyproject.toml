@@ -1,6 +1,6 @@
 [project]
 name = "dual-interface-agentic-service-api-mcp-domesly"
-version = "1.8.0"
+version = "1.8.1"
 description = "Dual Interface Agentic Service (API & MCP, (Domesly))"
 requires-python = ">=3.13,<3.14"
 dependencies = [

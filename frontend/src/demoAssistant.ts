@@ -1,5 +1,6 @@
 import { addDays, addMinutes, format, parseISO, startOfDay, startOfWeek } from 'date-fns'
 import { durationMinutes, repeatedTime, zone } from './dates'
+import { decision } from './decision'
 import type { Meeting, Reply, Service, Slot, Step, User } from './types'
 
 const time = Date.parse
@@ -48,13 +49,16 @@ export async function respond(
     trace(tool, 'proposed', 'Waiting for your confirmation.')
     return answer(question, id)
   }
-  if (proposalId || /^(?:yes|no|confirm|decline)[.!]?$/i.test(text)) {
+  const choice = decision(text)
+  if (proposalId || choice) {
     const preview = chat.pending
     if (!preview || preview.id !== proposalId || preview.expires <= Date.now()) {
       return answer('Select the action on the current preview, or request a new one.')
     }
+    if (!choice || (choice === 'cancel' && preview.tool !== 'cancel_appointment'))
+      return answer('This preview does not match your reply. Request a new one.')
     chat.pending = undefined
-    if (!/^(yes|confirm)[.!]?$/i.test(text)) {
+    if (choice === 'decline') {
       trace(preview.tool, 'declined', 'No changes made.')
       return answer('No changes made.')
     }
@@ -99,6 +103,7 @@ export async function respond(
   const person = (name: string) =>
     directory.find((user) => user.name.toLowerCase() === name.trim().toLowerCase())
   if (booking || availability) {
+    chat.focus = undefined
     if (/["“”]/.test(command) || (/\b(?:titled|called|named)\b/i.test(command) && !custom))
       return answer('Put the meeting title in double quotes.')
     const guests =
@@ -234,13 +239,22 @@ export async function respond(
   }
   if (/\b(calendar|agenda|meetings|schedule|today|tomorrow|week|upcoming|next)\b/i.test(text)) {
     const week = /\bweek\b/i.test(text)
+    const next = /\bnext (meeting|appointment|event|call)\b/i.test(text)
+    const upcoming = next || /\bupcoming\b/i.test(text)
+    const bounded = week || /\b(today|tomorrow)\b/i.test(text)
     const from = week
       ? startOfWeek(addDays(today, /next week/i.test(text) ? 7 : 0), { weekStartsOn: 1 })
       : day
     const end = addDays(from, week ? 7 : 1)
-    const list = active
-      .filter((item) => time(item.start_at) < +end && time(item.end_at) > +from)
+    const now = Date.now()
+    const matches = active
+      .filter((item) => {
+        if (upcoming && time(item.start_at) <= now) return false
+        if (upcoming && !bounded) return true
+        return time(item.start_at) < +end && time(item.end_at) > +from
+      })
       .sort((a, b) => time(a.start_at) - time(b.start_at))
+    const list = next ? matches.slice(0, 1) : matches
     chat.focus = list.length === 1 ? list[0] : undefined
     trace('list_appointments', 'ok', `Found ${list.length} scheduled meetings.`)
     return answer(

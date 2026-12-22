@@ -581,8 +581,24 @@ def plan_move(turn: Turn) -> Action | None:
     return Action("reschedule_appointment", {**ref, **changed})
 
 
+def future_request(turn: Turn) -> str | None:
+    """Distinguish a single next meeting from a paged list of upcoming meetings."""
+    match = re.fullmatch(
+        r"(?:(?:show|list)(?: me)?|(?:what|when)(?: is|['’]s| are)) (?:my |the )?"
+        r"(?:(next) (?:meeting|appointment|call)|(upcoming) (?:meetings|appointments|calls))",
+        command_text(turn.message).lower(),
+    )
+    return (match[1] or match[2]) if match else None
+
+
 def calendar_request(turn: Turn) -> Action | None:
     """Compute half-open calendar bounds in the conversation's local zone."""
+    if future := future_request(turn):
+        filters: Data = {"status": "scheduled", "start_at": turn.now.isoformat()}
+        if future == "next":
+            # The overlap query can return one in-progress meeting before the next one.
+            filters["limit"] = 2
+        return Action("list_appointments", filters)
     text = command_text(turn.message).lower()
     text = re.sub(
         r"^((?:list|show) (?:me )?)(today|tomorrow)['’]s (meetings|appointments|schedule|calendar|agenda)$",

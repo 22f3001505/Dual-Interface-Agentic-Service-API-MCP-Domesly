@@ -18,6 +18,8 @@ Leave `LLM_PROVIDER=demo` in `.env`. Start a conversation and send each line as 
 | Cancel that meeting. | Preview the specific meeting and ask for confirmation. |
 | Yes. | Include the preview’s `proposal_id` in the JSON body. Submit the cancellation against the saved version. |
 
+“What’s my next meeting?” selects the first scheduled meeting starting after the current instant, skipping an ongoing one. “Show my upcoming meetings” lists future starts across dates. Both support follow-up queries. You can type “Yes please” or “Decline” in the browser to respond to the current preview.
+
 “Show my schedule today” and “What’s on my calendar today?” request a read-only calendar listing. For a title containing conditions or other command words, use double quotes. Recognized negative instructions stop before dispatching a change.
 
 The [demo provider](../app/agent/demo.py) uses a limited English grammar. It runs locally without an LLM key. Try these additional requests.

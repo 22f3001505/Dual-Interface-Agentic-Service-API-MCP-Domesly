@@ -119,7 +119,7 @@ The [REST and MCP examples](docs/INTERFACES.md) show how to book over REST and c
 
 Keep your original `.env` and Compose project name. If you used the old default, set `COMPOSE_PROJECT_NAME=domesly` in `.env` before running Compose. Back up PostgreSQL and preserve the database, credential and audit volumes together.
 
-Version 1.8.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
+Version 1.8.1 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
 
 ```sh
 docker compose stop agent api mcp

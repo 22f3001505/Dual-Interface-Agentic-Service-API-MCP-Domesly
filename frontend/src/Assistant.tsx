@@ -11,6 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
+import { decision } from './decision'
 import type { Meeting, Reply, Service, Step } from './types'
 
 // A ribbon of closed curves, with no raster image or third-party assets.
@@ -146,6 +147,7 @@ export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeti
       if (!steps.length) return
       update(key, { steps })
       record(steps)
+      return steps
     } catch {
       /* A trace outage must not block a new turn or make a successful write retryable. */
     }
@@ -173,12 +175,21 @@ export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeti
       if (window.innerWidth >= 800) input.current?.focus()
     }
     update(entry.key, { response })
-    if (!response.proposal_id) onAnswer(service.mode === 'demo' ? response.demoStart : undefined)
-    void loadSteps(cid, entry.key, response.turn_id)
+    const steps = await loadSteps(cid, entry.key, response.turn_id)
+    // Read-only turns do not invalidate a multi-page calendar. If the log
+    // is unavailable or a write was interrupted, refresh conservatively.
+    if (
+      !response.proposal_id &&
+      (response.status === 'unknown' ||
+        !steps?.length ||
+        steps.some(
+          ({ event }) => ['running', 'committed', 'unknown'].includes(event.status ?? '') || event.recovered,
+        ))
+    )
+      onAnswer(service.mode === 'demo' ? response.demoStart : undefined)
   }
   function submit() {
-    const decision = /^(yes|no|confirm|decline)[.!]?$/i.test(text.trim())
-    void send(text, decision ? pending : undefined)
+    void send(text, decision(text) ? pending : undefined)
   }
   return (
     <aside className="assistant" aria-label="Scheduling assistant" hidden={!open}>

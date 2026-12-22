@@ -111,6 +111,48 @@ describe('browser demo', () => {
     }
   })
 
+  test('finds the next meeting across days, skips ongoing calls and retains the selected item', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    const preview = await svc.send(id, 'Book with Priya tomorrow at 10 AM')
+    await svc.send(id, 'Yes please!', preview.proposal_id!)
+    const next = await svc.send(id, 'What’s my next meeting?')
+    expect(next.reply).toContain('Meeting with Priya')
+    expect(next.reply).not.toContain('Planning')
+    expect((await svc.send(id, 'Who is attending?')).reply).toContain('Priya')
+    const upcoming = await svc.send(id, 'Show my upcoming meetings')
+    expect(upcoming.reply).toContain('Meeting with Priya')
+    expect(upcoming.reply).toContain('Planning')
+    expect((await svc.send(id, 'Cancel it')).proposal_id).toBeFalsy()
+    vi.setSystemTime(new Date(2030, 0, 2, 10, 10))
+    const after = await svc.send(id, 'When is my next appointment?')
+    expect(after.reply).toContain('Planning')
+    expect(after.reply).not.toContain('Meeting with Priya')
+  })
+
+  test('clears stale meeting focus when a new request does not book', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    for (const text of [
+      'Is Rahul free tomorrow at 10 AM?',
+      'Book with Alex tomorrow at 10 AM',
+      'Book with Priya tomorrow at 10 AM',
+    ]) {
+      await svc.send(id, 'Show Planning')
+      const offer = await svc.send(id, text)
+      if (offer.proposal_id) await svc.send(id, 'No thanks', offer.proposal_id)
+      expect((await svc.send(id, 'Cancel it')).proposal_id).toBeFalsy()
+    }
+  })
+
+  test('a cancellation-only response cannot approve another kind of change', async () => {
+    const svc = demo([], users)
+    const id = await svc.start()
+    const offer = await svc.send(id, 'Book with Priya tomorrow at 10 AM')
+    await svc.send(id, 'Yes, cancel it', offer.proposal_id!)
+    expect(await svc.list(from, to)).toHaveLength(0)
+  })
+
   test('binds guest edits to the named meeting, independent of focus', async () => {
     const svc = demo([fixture], users)
     const other = await svc.book({

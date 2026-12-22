@@ -155,7 +155,15 @@ test('only the latest failed turn may retry and it reuses its original key', asy
     route.fulfill({ json: { appointments: [], next_cursor: null } }),
   )
   await page.route('**/conversations', (route) => route.fulfill({ json: { id: 'chat' } }))
-  await page.route('**/chat/runs', (route) => route.fulfill({ json: [] }))
+  await page.route('**/chat/runs', (route) =>
+    route.fulfill({
+      json: sent.map((_, index) => ({
+        turn_id: String(index + 1),
+        step: 1,
+        event: { tool: 'agent', status: 'completed' },
+      })),
+    }),
+  )
   await page.route('**/chat/messages', (route) => {
     const request = route.request()
     sent.push({ message: request.postDataJSON().message, key: request.headers()['idempotency-key'] })
@@ -180,6 +188,7 @@ test('only the latest failed turn may retry and it reuses its original key', asy
   await ask('Move it to 3 PM')
   await retry.click()
   await expect(page.locator('.answer')).toHaveCount(3)
+  await expect(page.locator('.answer summary')).toHaveCount(3)
   await expect(retry).toHaveCount(0)
   expect(sent).toHaveLength(5)
   expect(sent[1].key).toBeTruthy()
@@ -254,3 +263,56 @@ test(
     await expect(page.getByRole('button', { name: 'Open Saturday 1 June' })).toBeVisible()
   },
 )
+
+test(
+  'next meeting spans multiple dates and accepts typed decisions',
+  { tag: '@public' },
+  async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2030-03-04T20:30:00+05:30'))
+    await page.reload()
+    const prompt = page.getByLabel('Ask Domesly')
+    const last = page.locator('.answer p').last()
+    async function ask(text: string) {
+      await prompt.fill(text)
+      await prompt.press('Enter')
+      await expect(page.getByLabel('New conversation')).toBeEnabled()
+    }
+    await page.getByRole('button', { name: 'Book a meeting' }).click()
+    await expect(page.getByRole('button', { name: 'Confirm' })).toBeVisible()
+    await ask('Yes please!')
+    await expect(last).toContainText('Booked')
+    await ask('What’s my next meeting?')
+    await expect(last).toContainText('Meeting with Priya')
+    await expect(last).not.toContainText('Design review')
+    await ask('Cancel it')
+    await ask('Decline')
+    await expect(last).toContainText('No changes made.')
+    await ask('Show my upcoming meetings')
+    await expect(last).toContainText('Meeting with Priya')
+    await expect(last).toContainText('Design review')
+  },
+)
+
+test('read-only agent turns leave the loaded calendar intact', async ({ page }) => {
+  let reads = 0
+  await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[0], users } }))
+  await page.route('**/api/v1/appointments?*', (route) => {
+    reads++
+    return route.fulfill({ json: { appointments: [], next_cursor: null } })
+  })
+  await page.route('**/conversations', (route) => route.fulfill({ json: { id: 'chat' } }))
+  await page.route('**/chat/runs', (route) =>
+    route.fulfill({
+      json: [{ turn_id: 'first', step: 1, event: { status: 'ok', tool: 'list_appointments' } }],
+    }),
+  )
+  await page.route('**/chat/messages', (route) =>
+    route.fulfill({ json: { reply: 'No matching meetings.', turn_id: 'first', status: 'completed' } }),
+  )
+  await connect(page)
+  await expect.poll(() => reads).toBe(1)
+  await page.getByRole('button', { name: 'Show today’s schedule' }).click()
+  await expect(page.locator('summary')).toHaveText('1 agent step')
+  await page.getByRole('button', { name: 'Refresh meetings' }).click()
+  await expect.poll(() => reads).toBe(2)
+})

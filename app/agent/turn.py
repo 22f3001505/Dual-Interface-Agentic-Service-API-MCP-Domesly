@@ -28,6 +28,7 @@ def is_approval(message: str, pending: Data | None) -> bool:
 def is_decline(message: str) -> bool:
     return message.lower().strip().removesuffix(".").removesuffix("!") in {
         "no",
+        "decline",
         "no thanks",
         "stop",
         "never mind",

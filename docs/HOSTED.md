@@ -17,7 +17,7 @@ The [short URL](https://domesly.vercel.app/app/) opens a **Demo workspace**. Its
 Run the [public Vercel checks](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/hosted.yml) on demand or use the following commands locally. No operator token is involved. The browser suite uses isolated browser profiles and fixed dates, and the phone scenario invokes the deployed partner simulator.
 
 ```bash
-uv run --frozen python -m scripts.probe --version 1.8.0
+uv run --frozen python -m scripts.probe --version 1.8.1
 uv run --frozen python -m scripts.probe --origin https://dual-interface-agentic-service-api-mcp-domesly.vercel.app
 cd frontend
 npm ci

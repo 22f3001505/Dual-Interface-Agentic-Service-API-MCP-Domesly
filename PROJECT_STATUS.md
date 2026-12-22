@@ -1,4 +1,4 @@
-# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.8.0
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.8.1
 
 ## Submission checklist
 
