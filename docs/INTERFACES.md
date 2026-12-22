@@ -103,6 +103,8 @@ All REST paths below use the `/api/v1` prefix. Each MCP call takes one flat JSON
 
 ### Page through appointment history
 
+The calendar loads up to 100 changes when you open **Meeting history**. Choose **Load older changes** for the next page. If the request fails, earlier results stay visible and you can retry the same page.
+
 Request `GET /api/v1/appointments/{appointment_id}/history?limit=25`. The page size is 1–100, default 100. The response contains `events` and `next_before_version`. For example, if the latter is 43, request `?limit=25&before_version=43` to fetch retained changes older than version 43. Stop when the value is null. MCP accepts the same fields as integers on `appointment_history`. Each page checks current visibility. Newer edits leave older page boundaries intact. Operator retention can remove earlier entries.
 
 ### Page through a calendar

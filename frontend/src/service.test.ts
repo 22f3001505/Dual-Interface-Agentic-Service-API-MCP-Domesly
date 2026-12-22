@@ -56,7 +56,10 @@ describe('browser demo', () => {
     const reloaded = demo([fixture], users)
     expect(await reloaded.available(input, [])).toBe(true)
     expect(await reloaded.list(from, to)).toEqual([cancelled])
-    expect((await reloaded.history(cancelled)).map((e) => e.version)).toEqual([5, 4, 3, 2, 1])
+    const history = await reloaded.history(cancelled)
+    expect(history.events.map((e) => e.version)).toEqual([5, 4, 3, 2, 1])
+    expect(history.next_before_version).toBeNull()
+    expect((await reloaded.history(cancelled, 3)).events.map((e) => e.version)).toEqual([2, 1])
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -153,6 +156,23 @@ describe('browser demo', () => {
     expect(await svc.list(from, to)).toHaveLength(0)
   })
 
+  test('bounds month listings and does not silently discard unknown filters', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    expect((await svc.send(id, 'Show my upcoming meetings next month')).reply).toContain('No meetings')
+    expect((await svc.send(id, 'Show my upcoming meetings this month')).reply).toContain('Planning')
+    expect((await svc.send(id, 'Show my upcoming meetings in Berlin')).reply).toContain('Try')
+    expect((await svc.send(id, 'Cancel it')).proposal_id).toBeFalsy()
+  })
+
+  test('a malformed move to a different meeting cannot expose the earlier selection', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    await svc.send(id, 'Show Planning')
+    await svc.send(id, 'Move Missing to tomorrow at 8 AM UTC')
+    expect((await svc.send(id, 'Cancel it')).proposal_id).toBeFalsy()
+  })
+
   test('binds guest edits to the named meeting, independent of focus', async () => {
     const svc = demo([fixture], users)
     const other = await svc.book({
@@ -199,7 +219,16 @@ describe('browser demo', () => {
   })
 
   test('loads safe records and ignores corrupt demo members and history', async () => {
-    const row = { item: fixture, history: [] }
+    const row = {
+      item: { ...fixture, version: 101 },
+      history: Array.from({ length: 101 }, (_, i) => ({
+        version: 101 - i,
+        created_at: from.toISOString(),
+        actor_id: fixture.organizer_id,
+        tool: i === 100 ? 'book_appointment' : 'reschedule_appointment',
+        changes: {},
+      })),
+    }
     localStorage.setItem(
       'domesly.demo.v1',
       JSON.stringify([
@@ -209,7 +238,11 @@ describe('browser demo', () => {
       ]),
     )
     const svc = demo([], users)
-    expect(await svc.list(from, to)).toEqual([fixture])
+    expect(await svc.list(from, to)).toEqual([row.item])
+    const first = await svc.history(row.item)
+    expect(first.events).toHaveLength(100)
+    expect(first.next_before_version).toBe(2)
+    expect(await svc.history(row.item, 2)).toEqual({ events: [row.history[100]], next_before_version: null })
   })
 
   test('a failed or ambiguous selection cannot leave the previous meeting open for changes', async () => {
@@ -345,9 +378,9 @@ describe('live API client', () => {
     expect(JSON.parse(String(calls[3][1].body))).toEqual({ message: 'yes', proposal_id: 'preview' })
   })
 
-  test('detects cursor cycles and non-decreasing meeting history versions', async () => {
+  test('loads history on demand and rejects cursor cycles and non-decreasing history versions', async () => {
     const calendar = (cursor: string) => body({ appointments: [fixture], next_cursor: cursor })
-    const history = (version: number) => body({ events: [], next_before_version: version })
+    const history = (version: number) => body({ events: [{ version }], next_before_version: version })
     const calls = enqueue(
       body(workspace),
       calendar('first'),
@@ -355,11 +388,18 @@ describe('live API client', () => {
       calendar('first'),
       history(8),
       history(9),
+      body({ events: [{ version: 7 }], next_before_version: null }),
     )
     const service = await connect(token)
     await expect(service.list(from, to)).rejects.toThrow('repeated page')
-    await expect(service.history(fixture)).rejects.toThrow('invalid page')
-    expect(calls).toHaveLength(6)
+    const page = await service.history(fixture)
+    expect(page.next_before_version).toBe(8)
+    expect(calls).toHaveLength(5)
+    await expect(service.history(fixture, 8)).rejects.toThrow('invalid page')
+    expect(calls[5][0]).toBe('/api/v1/appointments/fixture/history?before_version=8')
+    const last = await service.history(fixture, 8)
+    expect(last).toEqual({ events: [{ version: 7 }], next_before_version: null })
+    expect(calls).toHaveLength(7)
   })
 
   test('a new turn with identical text receives a fresh idempotency key', async () => {

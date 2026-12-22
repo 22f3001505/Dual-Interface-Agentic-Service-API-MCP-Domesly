@@ -175,18 +175,33 @@ export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeti
       if (window.innerWidth >= 800) input.current?.focus()
     }
     update(entry.key, { response })
-    const steps = await loadSteps(cid, entry.key, response.turn_id)
-    // Read-only turns do not invalidate a multi-page calendar. If the log
-    // is unavailable or a write was interrupted, refresh conservatively.
+    const trace = loadSteps(cid, entry.key, response.turn_id)
+    if (response.proposal_id) return
+    // Do not let a stalled activity log hide a committed change. For
+    // ordinary reads a timely trace saves refetching every calendar page.
     if (
-      !response.proposal_id &&
-      (response.status === 'unknown' ||
-        !steps?.length ||
-        steps.some(
-          ({ event }) => ['running', 'committed', 'unknown'].includes(event.status ?? '') || event.recovered,
-        ))
-    )
+      response.demoStart ||
+      response.status === 'unknown' ||
+      (proposal && decision(question) !== 'decline')
+    ) {
       onAnswer(service.mode === 'demo' ? response.demoStart : undefined)
+      return
+    }
+    let refreshed = false
+    const refresh = () => {
+      if (!refreshed) onAnswer()
+      refreshed = true
+    }
+    const fallback = window.setTimeout(refresh, 1500)
+    const steps = await trace
+    window.clearTimeout(fallback)
+    if (
+      !steps?.length ||
+      steps.some(
+        ({ event }) => ['running', 'committed', 'unknown'].includes(event.status ?? '') || event.recovered,
+      )
+    )
+      refresh()
   }
   function submit() {
     void send(text, decision(text) ? pending : undefined)

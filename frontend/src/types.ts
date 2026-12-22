@@ -18,6 +18,7 @@ export type HistoryEntry = {
   actor_id: string
   changes: Record<string, unknown>
 }
+export type HistoryPage = { events: HistoryEntry[]; next_before_version: number | null }
 export type Step = {
   turn_id: string
   step: number
@@ -54,7 +55,7 @@ export interface Service {
     userId: string,
     role?: GuestRole,
   ): Promise<Meeting>
-  history(item: Meeting): Promise<HistoryEntry[]>
+  history(item: Meeting, beforeVersion?: number): Promise<HistoryPage>
   start(): Promise<string>
   send(id: string, message: string, proposalId?: string, turnKey?: string): Promise<Reply>
   runs(id: string): Promise<Step[]>

@@ -255,9 +255,17 @@ export function demo(seed: Meeting[], users: User[]): Service {
         })
       })
     },
-    async history(item) {
+    async history(item, before) {
       return access(() => {
-        return rows.get(item.id)?.history ?? []
+        const history = rows.get(item.id)?.history ?? []
+        // Match the API's newest-first, exclusive version cursor across tab updates.
+        const start = before === undefined ? 0 : history.findIndex((e) => e.version < before)
+        if (start < 0) return { events: [], next_before_version: null }
+        const events = history.slice(start, start + 100)
+        return {
+          events,
+          next_before_version: start + events.length < history.length ? events.at(-1)!.version : null,
+        }
       })
     },
     async start() {

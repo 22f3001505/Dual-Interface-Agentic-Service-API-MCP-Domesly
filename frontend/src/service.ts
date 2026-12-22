@@ -1,4 +1,4 @@
-import type { HistoryEntry, Meeting, Reply, Service, Slot, Step, User } from './types'
+import type { HistoryPage, Meeting, Reply, Service, Slot, Step, User } from './types'
 
 const calendar = '/api/v1'
 const conversations = '/agent/api/v1/conversations'
@@ -150,22 +150,20 @@ export async function connect(input: string, signal?: AbortSignal): Promise<Serv
       const path = `${base}/${encodeURIComponent(userId)}${options}`
       return action === 'update' ? write<Meeting>(path, 'PATCH', { role }) : write<Meeting>(path, 'DELETE')
     },
-    async history(item) {
-      const entries: HistoryEntry[] = []
-      let before: number | undefined
-      while (true) {
-        const query = before === undefined ? '' : `?before_version=${before}`
-        const page = await request<{ events: HistoryEntry[]; next_before_version: number | null }>(
-          `${route(item)}/history${query}`,
-        )
-        entries.push(...page.events)
-        const next = page.next_before_version
-        if (next === null) return entries
-        if (!Number.isSafeInteger(next) || next <= 0 || (before !== undefined && next >= before)) {
-          throw new Error('Meeting history returned an invalid page. Please retry.')
-        }
-        before = next
-      }
+    async history(item, before) {
+      const query = before === undefined ? '' : `?before_version=${before}`
+      const page = await request<HistoryPage>(`${route(item)}/history${query}`)
+      const next = page.next_before_version
+      if (
+        !Array.isArray(page.events) ||
+        (next !== null &&
+          (!Number.isSafeInteger(next) ||
+            next <= 0 ||
+            (before !== undefined && next >= before) ||
+            next !== page.events.at(-1)?.version))
+      )
+        throw new Error('Meeting history returned an invalid page. Please retry.')
+      return page
     },
     async start() {
       const conversation = await request<{ id: string }>(conversations, {

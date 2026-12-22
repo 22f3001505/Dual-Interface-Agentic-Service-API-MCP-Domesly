@@ -316,3 +316,76 @@ test('read-only agent turns leave the loaded calendar intact', async ({ page }) 
   await page.getByRole('button', { name: 'Refresh meetings' }).click()
   await expect.poll(() => reads).toBe(2)
 })
+
+test('live meeting history fetches the next page only when requested', async ({ page }) => {
+  const appointment = {
+    id: 'fixture',
+    organizer_id: 'Alice',
+    title: 'Calendar review',
+    timezone: 'Asia/Kolkata',
+    status: 'scheduled',
+    version: 3,
+    start_at: '2030-03-04T10:00:00+05:30',
+    end_at: '2030-03-04T10:30:00+05:30',
+    members: [{ id: 'Alice', name: 'Alice', role: 'organizer' }],
+  }
+  const event = (version: number) => ({
+    actor_id: 'Alice',
+    created_at: '2030-03-03T10:00:00Z',
+    version,
+    tool: version === 1 ? 'book_appointment' : 'reschedule_appointment',
+    changes: {},
+  })
+  const pages: (string | null)[] = []
+  await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[0], users } }))
+  await page.route('**/api/v1/appointments?*', (route) =>
+    route.fulfill({ json: { appointments: [appointment], next_cursor: null } }),
+  )
+  await page.route('**/fixture/history*', (route) => {
+    const before = new URL(route.request().url()).searchParams.get('before_version')
+    pages.push(before)
+    return route.fulfill({
+      json: before
+        ? { events: [event(1)], next_before_version: null }
+        : { events: [event(3), event(2)], next_before_version: 2 },
+    })
+  })
+  await connect(page)
+  await page.getByRole('button', { name: /^Calendar review,/ }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Meeting history' }).click()
+  const more = dialog.getByRole('button', { name: 'Load older changes' })
+  await expect(more).toBeVisible()
+  expect(pages).toEqual([null])
+  await more.click()
+  await expect(dialog.getByText('Meeting created')).toBeVisible()
+  await expect(dialog.locator('li .md-version')).toHaveText(['v3', 'v2', 'v1'])
+  await expect(more).toHaveCount(0)
+  expect(pages).toEqual([null, '2'])
+})
+
+test('a slow activity log cannot block the calendar after a confirmed change', async ({ page }) => {
+  let reads = 0
+  await page.route('**/api/v1/workspace', (route) => route.fulfill({ json: { me: users[0], users } }))
+  await page.route('**/api/v1/appointments?*', (route) => {
+    reads++
+    return route.fulfill({ json: { appointments: [], next_cursor: null } })
+  })
+  await page.route('**/conversations', (route) => route.fulfill({ json: { id: 'chat' } }))
+  await page.route('**/chat/runs', async () => {})
+  await page.route('**/chat/messages', (route) =>
+    route.fulfill({
+      json: route.request().postDataJSON().proposal_id
+        ? { status: 'completed', turn_id: 'approved', reply: 'Meeting booked' }
+        : { status: 'completed', turn_id: 'preview', reply: 'Book?', proposal_id: 'first' },
+    }),
+  )
+  await connect(page)
+  await expect.poll(() => reads).toBe(1)
+  const input = page.getByLabel('Ask Domesly')
+  await input.fill('Book a meeting tomorrow at 10 AM')
+  await input.press('Enter')
+  await page.getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.locator('.answer p').last()).toHaveText('Meeting booked')
+  await expect.poll(() => reads, { timeout: 1200 }).toBe(2)
+})

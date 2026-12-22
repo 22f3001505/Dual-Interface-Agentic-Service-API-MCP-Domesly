@@ -15,7 +15,7 @@ import {
   UsersRound,
   X,
 } from 'lucide-react'
-import type { DialogProps, GuestRole, HistoryEntry, Meeting, Service, Slot, User } from './types'
+import type { DialogProps, GuestRole, HistoryEntry, HistoryPage, Meeting, Service, Slot, User } from './types'
 import { dateKey, detailedTimeRange, repeatedTime, zone } from './dates'
 import './meeting.css'
 
@@ -350,7 +350,8 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
   const dialog = useRef<HTMLDialogElement>(null)
   const [item, setItem] = useState('item' in target ? target.item : undefined)
   const [panel, setPanel] = useState<Panel>(item ? 'details' : 'create')
-  const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [history, setHistory] = useState<HistoryPage>({ events: [], next_before_version: null })
+  const beforeVersion = history.next_before_version
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const start = 'date' in target ? target.date : new Date(target.item.start_at)
@@ -403,6 +404,14 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
   function finish(meeting: Meeting) {
     onChange(meeting)
     onClose()
+  }
+
+  function loadHistory(meeting: Meeting, before?: number) {
+    return run(async () => {
+      const page = await service.history(meeting, before)
+      setHistory(before === undefined ? page : { ...page, events: [...history.events, ...page.events] })
+      go('history')
+    })
   }
 
   const details = panel === 'details'
@@ -479,16 +488,7 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
                   )}
                 </div>
                 <People service={service} item={item} busy={busy} />
-                <button
-                  className="md-timeline"
-                  disabled={busy}
-                  onClick={() =>
-                    run(async () => {
-                      setHistory(await service.history(item))
-                      go('history')
-                    })
-                  }
-                >
+                <button className="md-timeline" disabled={busy} onClick={() => loadHistory(item)}>
                   <History size={16} />
                   Meeting history
                   <ChevronRight size={16} />
@@ -555,7 +555,16 @@ export function MeetingDialog({ service, target, onClose, onChange }: DialogProp
             </footer>
           </>
         )}
-        {panel === 'history' && <ChangeList events={history} service={service} />}
+        {item && panel === 'history' && (
+          <>
+            <ChangeList events={history.events} service={service} />
+            {beforeVersion !== null && (
+              <button disabled={busy} onClick={() => loadHistory(item, beforeVersion)}>
+                Load older changes
+              </button>
+            )}
+          </>
+        )}
         {busy && (
           <div className="md-loading" aria-live="polite">
             <LoaderCircle size={15} />

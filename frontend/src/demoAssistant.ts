@@ -1,4 +1,13 @@
-import { addDays, addMinutes, format, parseISO, startOfDay, startOfWeek } from 'date-fns'
+import {
+  addDays,
+  addMinutes,
+  addMonths,
+  format,
+  parseISO,
+  startOfDay,
+  startOfMonth,
+  startOfWeek,
+} from 'date-fns'
 import { durationMinutes, repeatedTime, zone } from './dates'
 import { decision } from './decision'
 import type { Meeting, Reply, Service, Slot, Step, User } from './types'
@@ -166,17 +175,16 @@ export async function respond(
   const guestRequest = text.match(
     /^(invite|add|remove|make)\s+(\S+?)(?:\s+(?:as\s+)?(optional|required))?(?:\s+(?:to|from|for|on)\s+(.+?))?[.!?]?$/i,
   )
-  if (member && (!guestRequest || (/^make/i.test(text) && !guestRequest[3])))
+  if (member && (!guestRequest || (/^make/i.test(text) && !guestRequest[3]))) {
+    chat.focus = undefined
     return answer('Try “Add Priya to Planning” or “Make Priya optional”.')
-  const move = text.match(/^(?:move|reschedule)\s+(.+?)\s+(?:to|for)\s+(.+?)[.!?]?$/i)
-  // Allow either order, but only one day and one local clock time.
-  if (moving) {
-    const rest = move?.[2].replace(localClock, '#').trim()
-    if (!rest || !/^(?:(?:today|tomorrow)\s+(?:at\s+)?#|(?:at\s+)?#(?:\s+(?:today|tomorrow))?)$/i.test(rest))
-      return answer('Try “Move it to tomorrow at 5 PM” or “Move it to 11 AM”.')
   }
+  const move = text.match(/^(?:move|reschedule)\s+(.+?)\s+(?:to|for)\s+(.+?)[.!?]?$/i)
   const roster = text.match(/^who(?: is|'s|’s) attending(?:\s+(.+?))?[.!?]?$/i)
-  if (/^who\b/i.test(text) && !roster) return answer('Try “Who is attending?” or include the meeting title.')
+  if (/^who\b/i.test(text) && !roster) {
+    chat.focus = undefined
+    return answer('Try “Who is attending?” or include the meeting title.')
+  }
   const selection =
     guestRequest?.[4] ?? move?.[1] ?? roster?.[1] ?? text.match(/^(?:show|cancel)\s+(.+?)[.!?]?$/i)?.[1]
   const explicit =
@@ -184,6 +192,13 @@ export async function respond(
   // If an explicit selection fails or is ambiguous, a follow-up like
   // “Cancel it” must never silently fall back to the previous meeting.
   if (explicit) chat.focus = undefined
+  // Allow either order, but only one day and one local clock time.
+  if (moving) {
+    if (!move) chat.focus = undefined
+    const rest = move?.[2].replace(localClock, '#').trim()
+    if (!rest || !/^(?:(?:today|tomorrow)\s+(?:at\s+)?#|(?:at\s+)?#(?:\s+(?:today|tomorrow))?)$/i.test(rest))
+      return answer('Try “Move it to tomorrow at 5 PM” or “Move it to 11 AM”.')
+  }
   const matches = explicit
     ? active.filter((m) => m.id === selection || m.title.toLowerCase() === selection.toLowerCase())
     : []
@@ -192,7 +207,9 @@ export async function respond(
   if (
     explicit &&
     !named &&
-    !/^show .*\b(calendar|agenda|meetings|schedule|today|tomorrow|week|upcoming|next)\b/i.test(text)
+    !/^show .*\b(calendar|agenda|meetings|appointments|schedule|today|tomorrow|week|month|upcoming|next)\b/i.test(
+      text,
+    )
   ) {
     return answer('I could not find that meeting. Try “Show” followed by its exact title.')
   }
@@ -237,15 +254,39 @@ export async function respond(
     }
     return answer(`${target.title} · ${when(target)} · ${target.members.map((m) => m.name).join(', ')}.`)
   }
-  if (/\b(calendar|agenda|meetings|schedule|today|tomorrow|week|upcoming|next)\b/i.test(text)) {
-    const week = /\bweek\b/i.test(text)
-    const next = /\bnext (meeting|appointment|event|call)\b/i.test(text)
-    const upcoming = next || /\bupcoming\b/i.test(text)
-    const bounded = week || /\b(today|tomorrow)\b/i.test(text)
-    const from = week
-      ? startOfWeek(addDays(today, /next week/i.test(text) ? 7 : 0), { weekStartsOn: 1 })
-      : day
-    const end = addDays(from, week ? 7 : 1)
+  if (
+    /\b(calendar|agenda|meetings|appointments|schedule|today|tomorrow|week|month|upcoming|next)\b/i.test(text)
+  ) {
+    chat.focus = undefined
+    const query = text
+      .trim()
+      .replace(/[.?!]+$/, '')
+      .toLowerCase()
+    const period = query.match(/\b(today|tomorrow|(?:this|next) (?:week|month))\b/)?.[0]
+    // Refuse unknown time or participant qualifiers instead of substituting today.
+    const remainder = query
+      .replace(period ?? '', '')
+      .replace(/\bnext (meeting|appointment|call|event)\b/, '')
+      .replace(/['’]s\b/g, '')
+      .replace(
+        /\b(list|show|what|when|is|are|on|my|the|me|do|i|have|for|meetings|appointments|events|agenda|schedule|calendar|upcoming|calls)\b/g,
+        '',
+      )
+      .trim()
+    if (remainder)
+      return answer('Try “Show my upcoming meetings” or choose today, tomorrow, this week or next month.')
+    const next = /\bnext (meeting|appointment|event|call)\b/i.test(query)
+    const upcoming = next || /\bupcoming\b/i.test(query)
+    const bounded = !!period
+    let from = day
+    let end = addDays(day, 1)
+    if (period?.endsWith('week')) {
+      from = startOfWeek(addDays(today, period === 'next week' ? 7 : 0), { weekStartsOn: 1 })
+      end = addDays(from, 7)
+    } else if (period?.endsWith('month')) {
+      from = addMonths(startOfMonth(today), period === 'next month' ? 1 : 0)
+      end = addMonths(from, 1)
+    }
     const now = Date.now()
     const matches = active
       .filter((item) => {
