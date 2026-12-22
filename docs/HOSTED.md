@@ -10,6 +10,23 @@
 
 The [integration demo](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/demo/integrations) runs a synthetic signed event through an isolated mock partner. It requires no credentials. See the [integration guide](INTEGRATIONS.md) for the local relay.
 
+## Public checks
+
+The [short URL](https://domesly.vercel.app/app/) opens a **Demo workspace**. Its assistant uses a local calendar and never needs a token. The **Agent connected** label appears after signing in and identifies the server-backed conversation. Both use bounded English commands. A connected booking can commit when you send it. Always use sample names and times.
+
+Run the [public Vercel checks](https://github.com/22f3001505/Dual-Interface-Agentic-Service-API-MCP-Domesly/actions/workflows/hosted.yml) on demand or use the following commands locally. No operator token is involved. The browser suite uses isolated browser profiles and fixed dates, and the phone scenario invokes the deployed partner simulator.
+
+```bash
+uv run --frozen python -m scripts.probe --version 1.8.0
+uv run --frozen python -m scripts.probe --origin https://dual-interface-agentic-service-api-mcp-domesly.vercel.app
+cd frontend
+npm ci
+npx playwright install chromium
+npx playwright test --config hosted.config.ts
+```
+
+A cold database may take a few seconds to resume. The probe reports an initial 503 from a readiness endpoint and retries it once. It checks the full simulated event sequence, including a single delivery after recovery. It exits unsuccessfully for missing assets, a changed authentication requirement or an unexpected result.
+
 ## For reviewers
 
 The service index, specifications and probes are public. Scheduling requests and the MCP handshake need a one-hour bearer token from the deployment operator. Opening `/mcp` in a browser without credentials should return HTTP 401. Use an MCP client with Streamable HTTP and the `Authorization: Bearer <token>` header. In Swagger, select **Authorize** and paste just the token. A local Compose token uses a different signing key.
@@ -85,10 +102,20 @@ done
 
 5. Build the frontend with `npm --prefix frontend ci` and `npm --prefix frontend run build` using Node.js 22.12 or newer. Include `frontend/dist/` in the deployment alongside the Python files. To keep developer files out of the upload, stage only `app/` Python sources, `index.py`, `pyproject.toml`, `uv.lock`, `vercel.json` and `frontend/dist/` in a clean directory and link that directory to the intended Vercel project. Run `vercel deploy --prod` from the staging directory. For a custom alias set `DOMESLY_PUBLIC_HOST` to its exact hostname. Separate multiple hostnames with commas. Verify all three probes and run the evaluator with the new base URL. The submitted deployment was published through the Vercel CLI. GitHub Actions runs verification on pushes and pull requests. It does not publish to Vercel.
 
+## Verify a hosted snapshot
+
+Only the operator runs this check on a trusted machine with Docker, PostgreSQL 18 client tools, the direct Neon host, migration username and local admin credential file configured as for migration. Set `DOMESLY_NEON_HOST`, `DOMESLY_MIGRATION_USER` and `DOMESLY_SECRETS` in the operator shell. Keep those values out of the repository and CI.
+
+```bash
+uv run --frozen python -m scripts.verify_restore --pg-dump /path/to/pg_dump
+```
+
+The [restore drill](../scripts/verify_restore.py) exports a consistent read-only snapshot to a private temporary file and loads it into a fresh network-isolated PostgreSQL container. It checks the schema revision, row counts for all ten tables, selected grants, policy count and three role readiness queries. The local container and temporary dump are disposable. Plan separate retention, credential recovery and failover drills for a real deployment.
+
 ## Deployment boundaries
 
 The [Vercel Python entry point](../index.py) dispatches to the same [REST, MCP and agent applications](../app/hosted.py) in a single ASGI function. The hosted agent calls the authenticated MCP transport with the official SDK in-process. Compose uses separate processes on a private network. Only the deployment operator holds the signing key. Vercel holds the public verification key and three scoped PostgreSQL passwords. The hosted runtime shares one process trust boundary across those roles.
 
 Connections use TLS with certificate and host verification. Hosted pools use at most two connections per role per instance. The database enforces the role limits across instances. Hosted admission permits five seconds for a cold database transaction and 7.5 seconds including the local queue. The Compose limits are 500 ms and three seconds respectively.
 
-Serverless maintenance can pause while idle. The next authenticated turn can recover a pending change. The hosted function has no volume-backed SQLite audit queue. If a read audit cannot be stored in PostgreSQL, the public deployment withholds the data. Compose additionally supports durable local buffering. The public endpoint is an assessment environment with four shared synthetic identities. For real customer use, plan account enrollment, token revocation, independent operator monitoring, backup restoration and durable scheduled maintenance.
+Serverless maintenance can pause while idle. The next authenticated turn can recover a pending change. The hosted function has no volume-backed SQLite audit queue. If a read audit cannot be stored in PostgreSQL, the public deployment withholds the data. Compose additionally supports durable local buffering. The public endpoint is an assessment environment with four shared synthetic identities. The optional operator-managed directory requires a coordinated rollout. Before serving customer data, establish enrollment and revocation procedures, continuous monitoring with alerts, retained backups, failover and durable scheduled maintenance.

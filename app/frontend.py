@@ -35,13 +35,29 @@ async def response(path: str, scope: Scope) -> Response:
     if name not in {"index.html", "favicon.svg"} and not _ASSET.fullmatch(name):
         raise HTTPException(404)
 
-    # Starlette checks the resolved file stays inside dist and handles HEAD and ETags.
+    # Vercel can give two different builds identical timestamps and index sizes.
+    # A metadata-based 304 would keep the previous JS bundle on normal reloads.
+    if name == "index.html":
+        scope = {
+            **scope,
+            "headers": [
+                (key, value)
+                for key, value in scope["headers"]
+                if key.lower() not in {b"if-none-match", b"if-modified-since"}
+            ],
+        }
+
+    # Starlette checks the resolved file stays inside dist and handles HEAD.
     result = await bundle.get_response(name, scope)
     result.headers["X-Content-Type-Options"] = "nosniff"
     result.headers["Cache-Control"] = (
         "public, max-age=31536000, immutable" if name.startswith("assets/") else "no-cache"
     )
     if name == "index.html":
+        result.headers["Cache-Control"] = "no-store"
+        for header in ("ETag", "Last-Modified"):
+            if header in result.headers:
+                del result.headers[header]
         result.headers["Referrer-Policy"] = "no-referrer"
         result.headers["Content-Security-Policy"] = (
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "

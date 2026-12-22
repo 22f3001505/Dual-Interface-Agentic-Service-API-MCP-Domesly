@@ -32,6 +32,7 @@ from app.agent.intent import (
     member_request,
     missing_member,
     move_request,
+    negated_request,
     plan_move,
     remember_member,
     remember_move,
@@ -424,8 +425,12 @@ class Agent:
         if isinstance(page, str):
             return page
         yes = is_approval(turn.message, pending)
-        if pending and is_decline(turn.message):
+        negative = negated_request(turn.message)
+        if pending and (is_decline(turn.message) or negative):
+            turn.clear_draft()
             return "Okay, I won't make that change."
+        if negative:
+            return await self._clarify(turn, "intent", monotonic())
         if yes and (not pending or pending["expires"] <= turn.now.timestamp()):
             turn.clear_draft()
             return "There is no active confirmation. Please request the change again."
@@ -458,6 +463,8 @@ class Agent:
         start = monotonic()
         resume_member(turn)
         slot = schedule_request(turn)
+        if slot and slot.window == clarify("intent"):
+            return await self._clarify(turn, "intent", start)
         roster = roster_request(turn)
         lookup = inspection_request(turn)
         if lookup and lookup.name == "clarify":

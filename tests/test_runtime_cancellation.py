@@ -12,6 +12,31 @@ from app.agent.state import ConversationState
 from app.agent.turn import QUESTIONS, Action
 
 
+@pytest.mark.parametrize("pending", [True, False])
+@pytest.mark.parametrize(
+    "message", ["Don’t cancel it", "Please do not cancel it.", "No, don't cancel", "Never move it"]
+)
+async def test_negative_instructions_expire_proposals_without_asking_a_model(message, pending):
+    planner = Script(Action("cancel_appointment", {"appointment_id": MEETING["id"]}))
+    client = Stub()
+    request = turn(message, REFERENCE)
+    if pending:
+        request.state["pending_action"] = {
+            "name": "cancel_appointment",
+            "arguments": {"appointment_id": MEETING["id"]},
+            "expires": request.now.timestamp() + 300,
+        }
+    reply = await client.agent(planner).execute(request)
+    assert "won't" in reply if pending else reply == QUESTIONS["intent"]
+    assert "pending_action" not in request.state
+    assert "no active confirmation" in await client.agent(planner).execute(
+        turn("Yes", request.state)
+    )
+    planner.choose.assert_not_awaited()
+    client.discover.assert_not_awaited()
+    client.call.assert_not_awaited()
+
+
 async def test_explicit_cancel_without_prior_focus_only_allows_the_given_target():
     client = Stub(ok(MEETING))
     prompt = turn(f"Cancel meeting {MEETING['id']}")

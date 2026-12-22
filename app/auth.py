@@ -20,7 +20,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import quota
 from app.db import pool_usage
-from app.identity import AUDIENCE, ISSUER, SECRETS, USERS
+from app.identity import AUDIENCE, GENERATIONS, ISSUER, MAX_TOKEN_SECONDS, SAMPLES, SECRETS
+from app.json_fields import unique_fields
 
 PUBLIC = {
     "/health/live",
@@ -70,16 +71,19 @@ def authenticate(headers: Headers) -> tuple[UUID, str]:
         options={"require": ["exp", "iat", "sub", "aud", "iss"]},
     )
     actor = UUID(claims["sub"])
-    if actor not in USERS.values():
+    # Pre-upgrade demo tokens have no generation. Managed tokens always require one.
+    generation = claims.get("generation")
+    if "generation" not in claims and any(actor == user.id for user in SAMPLES):
+        generation = 1
+    if (
+        type(generation) is not int
+        or GENERATIONS.get(actor) != generation
+        or type(claims["iat"]) is not int
+        or type(claims["exp"]) is not int
+        or not 0 < claims["exp"] - claims["iat"] <= MAX_TOKEN_SECONDS
+    ):
         raise ValueError
     return actor, token
-
-
-def _unique_fields(pairs: list[tuple[str, object]]) -> None:
-    # This preflight needs only field names. A normal JSON decoder silently
-    # keeps the last value when a client sends the same field twice.
-    if len(dict(pairs)) != len(pairs):
-        raise ValueError("Repeated JSON field")
 
 
 class Boundary:
@@ -176,7 +180,7 @@ class Boundary:
                         break
             if body:
                 try:
-                    json.loads(body, object_pairs_hook=_unique_fields)
+                    json.loads(body, object_pairs_hook=unique_fields)
                 except json.JSONDecodeError:
                     # Let the API or MCP transport return its native parse error.
                     pass

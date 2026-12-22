@@ -15,53 +15,65 @@ test.beforeEach(async ({ page }) => {
   await page.goto('/app/')
 })
 
-test('assistant requires the matching proposal and shows the resulting steps', async ({ page }) => {
-  const assistant = page.getByRole('complementary', { name: 'Scheduling assistant' })
-  await assistant.getByRole('button', { name: 'Book a meeting' }).click()
-  const confirm = assistant.getByRole('button', { name: 'Confirm' })
-  await expect(confirm).toBeVisible()
-  const appointment = page.getByRole('button', { name: /^Meeting with Priya,/ })
-  await expect(appointment).toHaveCount(0)
-  await confirm.click()
-  await expect(appointment).toBeVisible()
-  const prompt = page.getByLabel('Ask Domesly')
-  await prompt.fill('Cancel it')
-  await prompt.press('Enter')
-  await assistant.getByRole('button', { name: 'Decline' }).click()
-  await expect(assistant.locator('.answer p').last()).toHaveText('No changes made.')
-  await expect(appointment).toBeVisible()
-  await prompt.fill('Cancel it')
-  await prompt.press('Enter')
-  await confirm.click()
-  await expect(appointment).toHaveCount(0)
-  await page.getByRole('button', { name: 'Activity', exact: true }).click()
-  await expect(page.getByRole('main')).toContainText('committed')
-  await page.getByRole('button', { name: 'Meetings', exact: true }).click()
-  await page.getByLabel('Meeting status').selectOption('Cancelled')
-  await expect(page.getByRole('main')).toContainText('Meeting with Priya')
-})
+test(
+  'assistant requires the matching proposal and shows the resulting steps',
+  { tag: '@public' },
+  async ({ page }) => {
+    const assistant = page.getByRole('complementary', { name: 'Scheduling assistant' })
+    await assistant.getByRole('button', { name: 'Book a meeting' }).click()
+    const confirm = assistant.getByRole('button', { name: 'Confirm' })
+    await expect(confirm).toBeVisible()
+    const appointment = page.getByRole('button', { name: /^Meeting with Priya,/ })
+    await expect(appointment).toHaveCount(0)
+    await confirm.click()
+    await expect(appointment).toBeInViewport()
+    const prompt = page.getByLabel('Ask Domesly')
+    await prompt.fill('Move it to tomorrow at 5 PM')
+    await prompt.press('Enter')
+    await expect(assistant.locator('.answer p').last()).toContainText('Tue, Mar 5 • 5:00 PM')
+    await expect(appointment).toHaveAccessibleName(/10 – 10:30 AM/)
+    await confirm.click()
+    await expect(appointment).toHaveAccessibleName(/5 – 5:30 PM/)
+    await expect(appointment).toBeInViewport()
+    await prompt.fill('Cancel it')
+    await prompt.press('Enter')
+    await assistant.getByRole('button', { name: 'Decline' }).click()
+    await expect(assistant.locator('.answer p').last()).toHaveText('No changes made.')
+    await expect(appointment).toBeVisible()
+    await prompt.fill('Cancel it')
+    await prompt.press('Enter')
+    await confirm.click()
+    await expect(appointment).toHaveCount(0)
+    await page.getByRole('button', { name: 'Activity', exact: true }).click()
+    await expect(page.getByRole('main')).toContainText('committed')
+    await page.getByRole('button', { name: 'Meetings', exact: true }).click()
+    await page.getByLabel('Meeting status').selectOption('Cancelled')
+    await expect(page.getByRole('main')).toContainText('Meeting with Priya')
+  },
+)
 
-test('a demo booking in another tab updates the calendar and invalidates a conflicting preview', async ({
-  page,
-  context,
-}) => {
-  const other = await context.newPage()
-  await other.clock.setFixedTime(new Date('2030-03-04T08:00:00+05:30'))
-  await other.goto('/app/')
-  for (const tab of [page, other]) {
-    await tab.getByRole('button', { name: 'Book a meeting' }).click()
-    await expect(tab.getByRole('button', { name: 'Confirm' })).toBeVisible()
-  }
-  await page.getByRole('button', { name: 'Confirm' }).click()
-  const appointment = other.getByRole('button', { name: /^Meeting with Priya,/ })
-  await expect(appointment).toBeVisible()
-  await other.getByRole('button', { name: 'Confirm' }).click()
-  await expect(other.locator('.answer p').last()).toHaveText('That time is already booked.')
-  await other.reload()
-  await expect(appointment).toHaveCount(1)
-})
+test(
+  'a demo booking in another tab updates the calendar and invalidates a conflicting preview',
+  { tag: '@public' },
+  async ({ page, context }) => {
+    const other = await context.newPage()
+    await other.clock.setFixedTime(new Date('2030-03-04T08:00:00+05:30'))
+    await other.goto('/app/')
+    for (const tab of [page, other]) {
+      await tab.getByRole('button', { name: 'Book a meeting' }).click()
+      await expect(tab.getByRole('button', { name: 'Confirm' })).toBeVisible()
+    }
+    await page.getByRole('button', { name: 'Confirm' }).click()
+    const appointment = other.getByRole('button', { name: /^Meeting with Priya,/ })
+    await expect(appointment).toBeVisible()
+    await other.getByRole('button', { name: 'Confirm' }).click()
+    await expect(other.locator('.answer p').last()).toHaveText('That time is already booked.')
+    await other.reload()
+    await expect(appointment).toHaveCount(1)
+  },
+)
 
-test('theme, calendar filters, sidebar dates and navigation', async ({ page }) => {
+test('theme, calendar filters, sidebar dates and navigation', { tag: '@public' }, async ({ page }) => {
   await page.getByRole('button', { name: 'Switch to dark mode' }).click()
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)')
   await page.reload()
@@ -86,8 +98,7 @@ test('live mode stays separate and never submits a booking by shortcut', async (
     const request = route.request()
     expect(request.headers().authorization).toBe('Bearer ' + token)
     sent.push(request.method())
-    if (request.url().endsWith('/workspace'))
-      return route.fulfill({ json: { me: users[0], users } })
+    if (request.url().endsWith('/workspace')) return route.fulfill({ json: { me: users[0], users } })
     return route.fulfill({ json: { appointments: [], next_cursor: null } })
   })
   await connect(page)
@@ -176,33 +187,70 @@ test('only the latest failed turn may retry and it reuses its original key', asy
   expect(sent[4]).toEqual(sent[3])
 })
 
-test('phone navigation, assistant drawer, and partner simulator', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 760 })
-  await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
-  await page.getByLabel('Calendar view').selectOption('Week')
-  await expect(page.getByRole('region', { name: 'Weekly agenda' })).toContainText('Team sync')
-  await page.getByRole('button', { name: 'Open Monday 4 March' }).click()
-  await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
-  await page.getByLabel('Open assistant').click()
-  await page.getByRole('button', { name: 'Show today’s schedule' }).click()
-  await expect(page.locator('.answer')).toContainText('Team sync')
-  await page.getByLabel('Close assistant').click()
-  await page.route('**/demo/integrations', (route) =>
-    route.fulfill({
-      json: {
-        verified: true,
-        webhook: { accepted: 202, tampered: 401, duplicate: 200 },
-        partner_http: [401, 429, 503, 503, 200],
-        retry_after_respected: true,
-        token_grants: 2,
-        before_redrive: 'dead',
-        after_redrive: 'delivered',
-        delivered_events: 1,
-      },
-    }),
-  )
-  await page.getByRole('button', { name: 'Integrations' }).click()
-  await page.getByText('Run integration test').click()
-  await expect(page.getByText('All checks passed')).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
-})
+test(
+  'phone navigation, assistant drawer, and partner simulator',
+  { tag: '@public' },
+  async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 360, height: 760 })
+    await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
+    await page.getByLabel('Calendar view').selectOption('Week')
+    await expect(page.getByRole('region', { name: 'Weekly agenda' })).toContainText('Team sync')
+    await page.getByRole('button', { name: 'Open Monday 4 March' }).click()
+    await expect(page.getByLabel('Calendar view')).toHaveValue('Day')
+    await page.getByLabel('Open assistant').click()
+    await page.getByRole('button', { name: 'Show today’s schedule' }).click()
+    await expect(page.locator('.answer')).toContainText('Team sync')
+    await page.getByLabel('Close assistant').click()
+    if (testInfo.project.name !== 'public-workspace')
+      await page.route('**/demo/integrations', (route) =>
+        route.fulfill({
+          json: {
+            verified: true,
+            webhook: { accepted: 202, tampered: 401, duplicate: 200 },
+            partner_http: [401, 429, 503, 503, 200],
+            retry_after_respected: true,
+            token_grants: 2,
+            before_redrive: 'dead',
+            after_redrive: 'delivered',
+            delivered_events: 1,
+          },
+        }),
+      )
+    await page.getByRole('button', { name: 'Integrations' }).click()
+    await page.getByText('Run integration test').click()
+    await expect(page.getByText('All checks passed')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
+  },
+)
+
+test(
+  'warns before replacing damaged browser data and recovers after an explicit reset',
+  { tag: '@public' },
+  async ({ page }) => {
+    const broken = '{"broken":'
+    await page.evaluate((value) => localStorage.setItem('domesly.demo.v1', value), broken)
+    await page.reload()
+    const warning = page.getByText(/Saved demo data is damaged/)
+    await expect(warning).toBeVisible()
+    expect(await page.evaluate(() => localStorage.getItem('domesly.demo.v1'))).toBe(broken)
+    await page.getByLabel('Account and connections').click()
+    await page.getByRole('button', { name: 'Reset demo calendar' }).click()
+    await page.getByRole('button', { name: 'Reset demo', exact: true }).click()
+    await expect(warning).toHaveCount(0)
+    await expect(page.getByText('Design review')).toBeVisible()
+  },
+)
+
+test(
+  'assistant reveals a new meeting across the weekend and month boundary',
+  { tag: '@public' },
+  async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2030-05-31T08:00:00+05:30'))
+    await page.reload()
+    await page.getByRole('button', { name: 'Book a meeting' }).click()
+    await page.getByRole('button', { name: 'Confirm' }).click()
+    await expect(page.getByRole('button', { name: /^Meeting with Priya,/ })).toBeInViewport()
+    await expect(page.getByLabel('Calendar view')).toHaveValue('Week')
+    await expect(page.getByRole('button', { name: 'Open Saturday 1 June' })).toBeVisible()
+  },
+)

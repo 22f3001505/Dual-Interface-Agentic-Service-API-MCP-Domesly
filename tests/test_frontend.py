@@ -50,7 +50,8 @@ async def test_browser_bundle_and_cache_policy(client):
         index = (await client.get(path)).raise_for_status()
         assert "/app/assets/index-ABC.js" in index.text
         assert index.headers["content-type"].startswith("text/html")
-        assert index.headers["cache-control"] == "no-cache"
+        assert index.headers["cache-control"] == "no-store"
+        assert "etag" not in index.headers and "last-modified" not in index.headers
         assert "default-src 'self'" in index.headers["content-security-policy"]
         assert "style-src 'self' 'unsafe-inline'" in index.headers["content-security-policy"]
     assert (await client.get("/app/favicon.svg")).headers["content-type"] == "image/svg+xml"
@@ -82,3 +83,13 @@ async def test_ui_only_serves_public_files_on_trusted_hosts(client):
         assert (await client.get(path)).status_code == 404
     for path in ("/api/v1/appointments", "/agent/api/v1/conversations", "/mcp"):
         assert (await client.get(path, headers={"Accept": "text/html"})).status_code == 401
+
+
+async def test_old_cache_validators_cannot_pin_a_previous_release(client):
+    legacy = {"If-Modified-Since": "Sat, 01 Jan 2050 00:00:00 GMT"}
+    for path in ("/app", "/app/", "/app/index.html"):
+        for headers in (legacy, {"If-None-Match": "*"}, {**legacy, "If-None-Match": '"old"'}):
+            result = await client.get(path, headers=headers)
+            assert result.status_code == 200
+            assert "/app/assets/index-ABC.js" in result.text
+            assert result.headers["cache-control"] == "no-store"

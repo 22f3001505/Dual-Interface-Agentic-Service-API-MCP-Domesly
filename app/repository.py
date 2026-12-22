@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app import schemas as s
+from app.identity import USERS
 from app.tables import (
     appointment_members as members,
 )
@@ -31,6 +32,8 @@ class StoredDataError(Exception):
 
 
 async def known_users(conn: AsyncConnection, ids: set[UUID]) -> bool:
+    if not ids.issubset(USERS.values()):
+        return False
     stmt = select(users.c.id).where(users.c.id.in_(sorted(ids))).limit(len(ids))
     return len((await conn.execute(stmt)).all()) == len(ids)
 
@@ -39,6 +42,7 @@ async def workspace(conn: AsyncConnection, actor: UUID) -> s.Workspace:
     # Keep the caller on the first page even if their name sorts last.
     stmt = (
         select(users)
+        .where(users.c.id.in_(list(USERS.values())))
         .order_by((users.c.id == actor).desc(), users.c.name, users.c.id)
         .limit(s.DIRECTORY_LIMIT)
     )
@@ -54,6 +58,7 @@ async def find_users(conn: AsyncConnection, query: str) -> s.Users:
     term = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     stmt = (
         select(users)
+        .where(users.c.id.in_(list(USERS.values())))
         .where(users.c.name.ilike(f"%{term}%", escape="!"))
         .order_by(users.c.name, users.c.id)
         .limit(s.DIRECTORY_LIMIT)
@@ -79,7 +84,7 @@ async def available(
 
 
 async def _hydrate(conn: AsyncConnection, rows: Sequence[RowMapping]) -> list[s.Appointment]:
-    """Fetch memberships in one bounded batch for both single and paginated reads."""
+    """Fetch memberships in one bounded batch for locked parents and paginated reads."""
     if not rows:
         return []
     stmt = (
@@ -94,33 +99,51 @@ async def _hydrate(conn: AsyncConnection, rows: Sequence[RowMapping]) -> list[s.
         grouped[attendee.appointment_id].append(
             s.Member(id=attendee.id, name=attendee.name, role=attendee.role)
         )
-    result = []
-    for row in rows:
-        data = dict(row)
-        try:
-            zone = ZoneInfo(row["timezone"])
-            for field in ("start_at", "end_at"):
-                data[field] = data[field].astimezone(zone)
-        except (ZoneInfoNotFoundError, ValueError, OverflowError) as exc:
-            # A stored zone can disappear after an environment or tzdata change.
-            raise StoredDataError("Unable to convert stored appointment time") from exc
-        attendees = sorted(grouped[row["id"]], key=lambda member: member.role != "organizer")
-        result.append(s.Appointment(**data, members=attendees))
-    return result
+    return [_appointment(row, grouped[row["id"]]) for row in rows]
+
+
+def _appointment(row: RowMapping, attendees: list[s.Member]) -> s.Appointment:
+    data = {name: row[name] for name in appointments.c.keys()}
+    try:
+        zone = ZoneInfo(row["timezone"])
+        for field in ("start_at", "end_at"):
+            data[field] = data[field].astimezone(zone)
+    except (ZoneInfoNotFoundError, ValueError, OverflowError) as exc:
+        # A stored zone can disappear after an environment or tzdata change.
+        raise StoredDataError("Unable to convert stored appointment time") from exc
+    attendees.sort(key=lambda member: member.role != "organizer")
+    return s.Appointment(**data, members=attendees)
 
 
 async def get_appointment(
     conn: AsyncConnection, appointment_id: UUID, actor_id: UUID, *, lock: bool = False
 ) -> s.Appointment | None:
-    stmt = select(appointments).where(appointments.c.id == appointment_id).limit(1)
     if lock:
-        # Lock a single parent row before inspecting its members or changing any slots.
-        # The service checks ownership on this private snapshot before returning data.
-        stmt = stmt.where(appointments.c.organizer_id == actor_id).with_for_update()
-    else:
-        stmt = stmt.join(members).where(members.c.user_id == actor_id)
+        # Serialize changes on the parent before reading the roster.
+        locked = (
+            select(appointments)
+            .where(appointments.c.id == appointment_id, appointments.c.organizer_id == actor_id)
+            .limit(1)
+            .with_for_update()
+        )
+        parents = (await conn.execute(locked)).mappings().all()
+        return (await _hydrate(conn, parents))[0] if parents else None
+
+    # RLS restricts both tables to meetings visible to the transaction actor.
+    # Check membership again before exposing the single-statement snapshot.
+    stmt = (
+        select(appointments, members.c.user_id, members.c.role, users.c.name)
+        .join_from(appointments, members)
+        .join_from(members, users)
+        .where(appointments.c.id == appointment_id)
+        .order_by(users.c.name, users.c.id)
+        .limit(s.MAX_GUESTS + 2)
+    )
     rows = (await conn.execute(stmt)).mappings().all()
-    return (await _hydrate(conn, rows))[0] if rows else None
+    if not any(row["user_id"] == actor_id for row in rows):
+        return None
+    attendees = [s.Member(id=row["user_id"], name=row["name"], role=row["role"]) for row in rows]
+    return _appointment(rows[0], attendees)
 
 
 async def visible_version(

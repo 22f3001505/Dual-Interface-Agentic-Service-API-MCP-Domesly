@@ -1,4 +1,4 @@
-# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.7.0
+# Dual Interface Agentic Service (API & MCP, (Domesly)) — 1.8.0
 
 ## Submission checklist
 
@@ -15,4 +15,4 @@
 
 The demo uses four synthetic identities and a limited [English grammar](docs/AGENT.md). Live mode requires a configured model and user confirmation for writes. A scheduling change without a saved receipt may require the next authenticated message to reconcile its outcome.
 
-Before using real customer data, replace the demo directory, establish revocation and retention procedures, and test hosted backup restoration and sustained load. The local recovery drill restores a separate database on the same disposable PostgreSQL cluster. See [security controls](docs/SECURITY.md) and [hosted limitations](docs/HOSTED.md#deployment-boundaries).
+[Public checks](docs/HOSTED.md#public-checks) cover the short Vercel URL, including the assistant. Operators can provision a [managed directory](docs/SECURITY.md#operator-managed-accounts) for separate installations. The [hosted restore drill](docs/HOSTED.md#verify-a-hosted-snapshot) verified a logical snapshot in a fresh, isolated database. Real customer use still requires enrollment, operational revocation, backup retention, failover, sustained hosted load testing and alerting. See [security controls](docs/SECURITY.md) and [hosted limitations](docs/HOSTED.md#deployment-boundaries).

@@ -11,11 +11,14 @@ Leave `LLM_PROVIDER=demo` in `.env`. Start a conversation and send each line as 
 | Book a meeting with Rahul tomorrow at 10 AM for 30 minutes. | Resolve Rahul, check both calendars, then book if available. |
 | Add Priya. | Find Priya and check the meeting and organizer before inviting her. |
 | Make Priya optional. | Update her role on the same meeting. |
+| Move it to tomorrow at 5 PM. | Move the selected meeting to the next local date at 17:00 and preserve its duration. |
 | Move it to 11 AM. | Keep the date, duration, timezone and members. |
 | Who is attending? | Fetch the current roster. This also works after an agent restart. |
 | Remove Priya. | Remove her and release her reservation. |
 | Cancel that meeting. | Preview the specific meeting and ask for confirmation. |
 | Yes. | Include the preview’s `proposal_id` in the JSON body. Submit the cancellation against the saved version. |
+
+“Show my schedule today” and “What’s on my calendar today?” request a read-only calendar listing. For a title containing conditions or other command words, use double quotes. Recognized negative instructions stop before dispatching a change.
 
 The [demo provider](../app/agent/demo.py) uses a limited English grammar. It runs locally without an LLM key. Try these additional requests.
 

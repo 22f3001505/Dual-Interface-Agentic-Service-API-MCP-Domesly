@@ -73,7 +73,7 @@ type Props = {
   open: boolean
   modalOpen: boolean
   close: () => void
-  onAnswer: () => void
+  onAnswer: (startAt?: string) => void
   showMeeting: (item: Meeting) => void
   record: (steps: Step[]) => void
 }
@@ -173,7 +173,7 @@ export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeti
       if (window.innerWidth >= 800) input.current?.focus()
     }
     update(entry.key, { response })
-    if (!response.proposal_id) onAnswer()
+    if (!response.proposal_id) onAnswer(service.mode === 'demo' ? response.demoStart : undefined)
     void loadSteps(cid, entry.key, response.turn_id)
   }
   function submit() {
@@ -250,7 +250,14 @@ export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeti
               ) : response ? (
                 <div className="answer">
                   <Sparkles size={16} />
-                  <p>{response.reply}</p>
+                  <p>
+                    {response.proposal_id
+                      ? response.reply.replace(
+                          'Reply yes or no within 5 minutes and include the returned proposal_id.',
+                          'Confirm or decline within 5 minutes.',
+                        )
+                      : response.reply}
+                  </p>
                   {response.status === 'unknown' && (
                     <small>Check your calendar before sending another request.</small>
                   )}
@@ -271,8 +278,8 @@ export function Assistant({ service, open, modalOpen, close, onAnswer, showMeeti
                   {steps && steps.length > 0 && (
                     <details>
                       <summary>
-                        {steps.length} {service.mode === 'live' ? 'agent' : 'demo'} steps{' '}
-                        <ChevronDown size={13} />
+                        {steps.length} {service.mode === 'live' ? 'agent' : 'demo'}{' '}
+                        {steps.length === 1 ? 'step' : 'steps'} <ChevronDown size={13} />
                       </summary>
                       {steps.map((s) => (
                         <div className="step" key={s.step}>

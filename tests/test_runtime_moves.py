@@ -3,10 +3,53 @@
 from datetime import datetime, timedelta
 
 import pytest
-from runtime_support import MEETING, NOW, REFERENCE, ZONE, Script, Stub, error, ok, turn
+from runtime_support import MEETING, NOW, RAHUL, REFERENCE, ZONE, Script, Stub, error, ok, turn
 
 from app.agent.state import ConversationState
 from app.agent.turn import QUESTIONS, Action
+
+
+@pytest.mark.parametrize("time", ["tomorrow at 5 PM", "5 PM tomorrow"])
+async def test_connected_booking_followups_keep_the_same_meeting_and_duration(time):
+    moved = {
+        **MEETING,
+        "start_at": "2030-05-07T17:00:00+05:30",
+        "end_at": "2030-05-07T17:30:00+05:30",
+        "version": 5,
+    }
+    client = Stub(
+        ok({"users": [RAHUL]}),
+        ok({"available": True}),
+        ok(MEETING),
+        ok(MEETING),
+        ok(moved),
+        ok({"members": MEETING["members"]}),
+        ok(moved),
+        ok({**moved, "version": 6, "status": "cancelled"}),
+    )
+    booking = turn("Book a meeting with Rahul tomorrow at 10 AM for 30 minutes.")
+    assert "Meeting booked" in await client.agent().execute(booking)
+    move = turn(f"Move it to {time}", booking.state)
+    assert "05:00 PM–05:30 PM" in await client.agent().execute(move)
+    roster = turn("Who’s attending?", move.state)
+    assert "Rahul" in await client.agent().execute(roster)
+    cancel = turn("Cancel it", roster.state)
+    assert "Reply yes or no" in await client.agent().execute(cancel)
+    assert cancel.state["pending_action"]["arguments"] == {
+        "appointment_id": moved["id"],
+        "expected_version": moved["version"],
+    }
+    assert "Meeting cancelled" in await client.agent().execute(turn("Yes", cancel.state))
+    assert [call.name for call in client.calls] == [
+        "find_users",
+        "check_availability",
+        "book_appointment",
+        "get_appointment",
+        "reschedule_appointment",
+        "list_meeting_members",
+        "get_appointment",
+        "cancel_appointment",
+    ]
 
 
 async def test_offline_move_preserves_duration():
@@ -22,6 +65,7 @@ async def test_offline_move_preserves_duration():
     "prompt, reply, expected",
     [
         ("Move it to tomorrow at 11 AM", None, "2030-05-06T22:30:00-07:00"),
+        ("Please reschedule it for 11 AM tomorrow.", None, "2030-05-06T22:30:00-07:00"),
         ("Move it to 2030-05-07 at 11 AM", None, "2030-05-06T22:30:00-07:00"),
         ("Move it to tomorrow", "11 AM", "2030-05-06T22:30:00-07:00"),
         ("Move it to tomorrow at 11", "AM", "2030-05-06T22:30:00-07:00"),

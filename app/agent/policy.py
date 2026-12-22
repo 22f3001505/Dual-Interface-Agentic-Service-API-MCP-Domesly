@@ -19,6 +19,7 @@ from app.agent.intent import (
     inspection_request,
     matches_member_request,
     quoted_title,
+    read_request,
     roster_request,
 )
 from app.agent.turn import MAX_NAMED_GUESTS, Action, Data, Turn, name_key
@@ -47,12 +48,14 @@ def planner_tools(turn: Turn, tools: dict[str, Tool]) -> dict[str, Tool]:
         choices = {"check_availability", "find_users"}
     elif cancel_request(turn):
         choices = {"get_appointment", "cancel_appointment"}
-    elif _target(turn) is None:
-        # Discovery still returns the full catalog. Without a meeting reference
-        # the planner must search before it can inspect or change an appointment.
-        choices = {name for name in tools if "appointment_id" not in INPUTS[name].model_fields}
     else:
-        return tools
+        choices = set(tools)
+        if _target(turn) is None:
+            # The planner must search before inspecting a specific appointment.
+            choices = {k for k in choices if "appointment_id" not in INPUTS[k].model_fields}
+        if read_request(turn.message):
+            # A unique search result can unlock detail reads, never edits.
+            choices.difference_update(MUTATIONS)
     return {name: tool for name, tool in tools.items() if name in choices}
 
 
@@ -71,6 +74,8 @@ def _constrain(
         if slot:
             if slot.title is None or action.name != "book_appointment":
                 return clarify("intent")
+            if isinstance(slot.window, Action):
+                return slot.window if grounded_users(turn, slot) else clarify("member")
             if not slot.matches(args):
                 return clarify("date_time")
         if action.name == "book_appointment":

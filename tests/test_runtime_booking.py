@@ -27,10 +27,15 @@ from app.agent.turn import QUESTIONS, Action
     "prompt,title",
     [
         ("Schedule a 30-minute call with Rahul tomorrow at 10 AM.", "Meeting"),
+        ("Book with Rahul tomorrow at 10 AM.", "Meeting"),
         ("Book a meeting with Rahul at 10 AM tomorrow.", "Meeting"),
         ("Book a meeting with Rahul at 10:00 tomorrow.", "Meeting"),
         ("Book a meeting titled Roadmap with Rahul tomorrow at 10 AM.", "Roadmap"),
         ("Book a meeting titled Product Review with Rahul tomorrow at 10 AM.", "Product Review"),
+        (
+            'Book a meeting titled "Roadmap if free" with Rahul tomorrow at 10 AM.',
+            "Roadmap if free",
+        ),
         (
             'Book a call titled "Invite Priya: Planning" with Rahul tomorrow at 10 AM.',
             "Invite Priya: Planning",
@@ -66,6 +71,9 @@ async def test_common_booking_intents_reach_the_same_tools(prompt, title):
         "Book a meeting titled Planning invite Rahul on 2032-09-12 at 10 AM",
         "Book a meeting titled Planning inviting Ben tomorrow at 10 AM",
         "Book a meeting titled Roadmap Rahul tomorrow at 10 AM",
+        "Book a meeting titled Roadmap if free tomorrow at 10 AM",
+        "Book a meeting titled Roadmap unless busy tomorrow at 10 AM",
+        "Book a meeting titled Design or Strategy tomorrow at 10 AM",
     ],
 )
 async def test_unsupported_clauses_cannot_be_swallowed_by_the_title(prompt):
@@ -73,6 +81,15 @@ async def test_unsupported_clauses_cannot_be_swallowed_by_the_title(prompt):
     request = turn(prompt, REFERENCE)
     assert await client.agent().execute(request) == QUESTIONS["intent"]
     assert not client.calls and "booking_draft" not in request.state
+
+
+async def test_ambiguous_condition_in_title_cannot_be_overridden_by_the_planner():
+    request = turn("Book a meeting titled Roadmap only if free tomorrow at 10 AM")
+    planner = Script()
+    client = Stub()
+    assert await client.agent(planner).execute(request) == QUESTIONS["intent"]
+    planner.choose.assert_not_awaited()
+    assert not client.calls and "pending_action" not in request.state
 
 
 @pytest.mark.parametrize(

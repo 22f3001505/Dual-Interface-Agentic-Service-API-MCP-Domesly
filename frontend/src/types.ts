@@ -29,9 +29,11 @@ export type Reply = {
   reply: string
   status: 'completed' | 'unknown'
   proposal_id?: string | null
+  demoStart?: string
 }
 export interface Service {
   mode: 'demo' | 'live'
+  readonly storageWarning?: string
   me: User
   users: User[]
   get(id: string, signal?: AbortSignal): Promise<Meeting>

@@ -31,12 +31,16 @@ GUESTS = rf"{NAME}(?:{SEPARATOR}{NAME})?"
 # Stop an unquoted title at the first scheduling clause. Backtracking into
 # "with ..." could otherwise turn malformed guest lists into solo bookings.
 TITLE = rf'"[^"]+"|(?>[^"]+?(?= (?:with |on |at |for |{DAY}\b)|$))'
-# Require quotes for literal names or guest instructions inside a title.
+# Require quotes for literal names, conditions or instructions inside a title.
 TITLE_RESERVED = {name_key(name) for name in USERS} | set(
-    "with invite inviting add adding include including guest guests attendee attendees".split()
+    (
+        "with invite inviting add adding include including guest guests attendee attendees "
+        "if unless otherwise or instead except only provided when then cancel move reschedule"
+    ).split()
 )
 BOOK = re.compile(
-    rf"(?:book|schedule|create) (?:a |an )?(?:meeting|appointment|call)"
+    r"(?:(?:book|schedule|create) (?:a |an )?(?:meeting|appointment|call)"
+    r"|(?:book|schedule)(?= with ))"
     rf"(?: (?:titled|called) (?P<title>{TITLE}))?"
     rf"(?: with (?P<before>{GUESTS}))?(?: {WHEN}| (?:on )?(?P<date_only>{DAY}))?"
     rf"(?: with (?P<after>{GUESTS}))?{DURATION}",
@@ -60,7 +64,7 @@ MEMBER = re.compile(
 )
 MOVE = re.compile(
     rf"(?:move|reschedule) (?:it|(?:the |that |this |my )?(?:appointment|meeting|call))"
-    rf"(?: (?:to )?(?:{WHEN}|(?:on )?(?P<date_only>{DAY})))?"
+    rf"(?: (?:(?:to|for) )?(?:{WHEN}|(?:on )?(?P<date_only>{DAY})))?"
 )
 LEADING_DURATION = re.compile(
     rf"^(?P<verb>book|schedule|create) (?:an? )?{LENGTH} "
@@ -142,6 +146,26 @@ def command_text(message: str) -> str:
     if match := re.match(r"^pencil in half an hour\b", text, flags=re.I):
         return "book a meeting" + text[match.end() :] + " for 30 minutes"
     return text
+
+
+def negated_request(message: str) -> bool:
+    """A negative instruction cancels an open proposal, never authorizes an edit."""
+    command = re.sub(r'"[^"]*"', "", command_text(message)).lower()
+    return bool(
+        re.search(r"\b(?:do not|don['’]t|dont|never|avoid|not)\b", command)
+        or re.match(r"^(?:no|stop)\b", command)
+    )
+
+
+def read_request(message: str) -> bool:
+    """Keep informational questions read-only even if the date or title is unfamiliar."""
+    return bool(
+        re.match(
+            r"^(?:show|list|look up|find|tell|check|what|who|when|where|why|how|which|is|are|do|does)\b",
+            command_text(message),
+            flags=re.I,
+        )
+    )
 
 
 def _clock_text(hour: str, minute: str | None) -> str:
@@ -238,6 +262,18 @@ def quoted_title(message: str) -> str | None:
     return titles[0] if len(titles) == 1 else None
 
 
+def _day_before_clock(text: str) -> str:
+    """Normalize 'at 5 PM tomorrow' before applying the full booking or move grammar."""
+    alternate = re.fullmatch(
+        rf"(?P<question>.+?) (?P<clock>{CLOCK}) (?:on )?(?P<day>{DAY})(?P<length>{DURATION})",
+        text,
+        re.I,
+    )
+    if not alternate:
+        return text
+    return "{question} {day} {clock}{length}".format_map(alternate.groupdict())
+
+
 def schedule_request(turn: Turn) -> SlotRequest | None:
     """Recognizable requests constrain the allowed participant set and time in either mode."""
     current = command_text(turn.message)
@@ -248,15 +284,10 @@ def schedule_request(turn: Turn) -> SlotRequest | None:
     expires = deadline if text != current else turn.now.timestamp() + 300
     match = BOOK.fullmatch(text) or AVAILABLE.fullmatch(text)
     if not match:
-        # Normalize clock-before-day phrasing, then require the full grammar.
-        alternate = re.fullmatch(
-            rf"(?P<question>.+?) (?P<clock>{CLOCK}) (?:on )?(?P<day>{DAY})(?P<length>{DURATION})",
-            text,
-            re.I,
-        )
-        if not alternate:
+        normalized = _day_before_clock(text)
+        if normalized == text:
             return None
-        text = "{question} {day} {clock}{length}".format_map(alternate.groupdict())
+        text = normalized
         match = BOOK.fullmatch(text) or AVAILABLE.fullmatch(text)
         if not match:
             return None
@@ -265,7 +296,8 @@ def schedule_request(turn: Turn) -> SlotRequest | None:
         if title.startswith('"'):
             title = title[1:-1]
         elif any(not word.isalnum() or name_key(word) in TITLE_RESERVED for word in title.split()):
-            return None
+            # A malformed title must not fall through to a more permissive planner.
+            return SlotRequest(text, (), clarify("intent"), title, expires)
         guests = guest_names(match["before"] or "") + guest_names(match["after"] or "")
     else:
         title = None
@@ -463,6 +495,8 @@ def guest_lookup(turn: Turn) -> Action | None:
 def move_request(turn: Turn) -> re.Match[str] | None:
     """Merge a bare time or a repeated move command with the open clarification."""
     text = command_text(turn.message).lower()
+    if text.startswith(("move ", "reschedule ")):
+        text = _day_before_clock(text)
     move = MOVE.fullmatch(text)
     draft = turn.state.get("move_draft")
     if not draft:
@@ -550,21 +584,27 @@ def plan_move(turn: Turn) -> Action | None:
 def calendar_request(turn: Turn) -> Action | None:
     """Compute half-open calendar bounds in the conversation's local zone."""
     text = command_text(turn.message).lower()
+    text = re.sub(
+        r"^((?:list|show) (?:me )?)(today|tomorrow)['’]s (meetings|appointments|schedule|calendar|agenda)$",
+        r"\1\3 \2",
+        text,
+    )
     if listing := re.fullmatch(
-        r"(?:(?:list|show) (?:my )?|what (?:are my )?)(?:meetings|appointments)"
-        r"(?: do i have)?(?: (today|tomorrow|next week))?",
+        r"(?:(?:list|show) (?:me )?(?:my )?|what (?:are my )?|what(?: is|['’]s) (?:on )?my )"
+        r"(?:meetings|appointments|schedule|calendar|agenda)"
+        r"(?: do i have)?(?: (?:for )?(today|tomorrow|this week|next week))?",
         text,
     ):
         start = turn.now
         args = {"status": "scheduled"}
         if interval := listing[1]:
             start = start.replace(hour=0, minute=0, second=0, microsecond=0)
-            if interval == "next week":
-                start += timedelta(days=7 - start.weekday())
+            if interval.endswith("week"):
+                start += timedelta(days=(7 if interval == "next week" else 0) - start.weekday())
             elif interval == "tomorrow":
                 start += timedelta(days=1)
             args["end_at"] = (
-                start + timedelta(days=7 if interval == "next week" else 1)
+                start + timedelta(days=7 if interval.endswith("week") else 1)
             ).isoformat()
         return Action("list_appointments", {**args, "start_at": start.isoformat()})
     return None
@@ -587,7 +627,7 @@ def matches_member_request(turn: Turn, action: Action) -> bool:
 def roster_request(turn: Turn) -> bool:
     return bool(
         re.fullmatch(
-            r"(?:who(?: is|'s) (?:attending|coming|invited)|(?:show|list) (?:the )?(?:members|participants|attendees))"
+            r"(?:who(?: is|['’]s) (?:attending|coming|invited)|(?:show|list) (?:the )?(?:members|participants|attendees))"
             r"(?: (?:to |for )?(?:that|this|the) (?:meeting|appointment|call))?",
             command_text(turn.message).lower(),
         )

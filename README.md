@@ -4,7 +4,7 @@ The service schedules appointments through a REST API, a Model Context Protocol 
 
 ## [Open the Domesly calendar](https://dual-interface-agentic-service-api-mcp-domesly.vercel.app/app/)
 
-Try **Book a meeting** in the assistant, confirm the proposed time, then open **Activity** to inspect the steps. Select a calendar entry or use **View meeting** after a confirmed change to see current attendees and history. **Meetings** lets you search by title or guest. **Integrations** runs the isolated partner simulation. Use the moon or sun icon to switch themes.
+Open [the short demo URL](https://domesly.vercel.app/app/) and choose **Book a meeting** in the assistant. Confirm it, ask “Move it to tomorrow at 5 PM”, then ask “Who is attending?” and “Cancel it”. Confirm or decline each preview. Open **Activity** to inspect the steps. Select a calendar entry or use **View meeting** after a confirmed change to see current attendees and history. **Meetings** lets you search by title or guest. **Integrations** runs the isolated partner simulation. Use the moon or sun icon to switch themes.
 
 The initial **Demo workspace** uses sample data, a limited in-browser assistant and local storage. For new bookings, use today or tomorrow, a local time with AM or PM, and double quotes around a custom title. Use the calendar form for other dates. It works without a token. Open the account menu to reset the samples or connect to the real REST and agent services with a [short-lived token](docs/HOSTED.md#for-reviewers). Connected operations use the selected environment’s shared synthetic calendars. The API supplies the signed-in profile and up to 25 workspace members through the authenticated [workspace endpoint](docs/INTERFACES.md). The browser keeps the token in memory until disconnect or reload. Chat context in the UI lasts for the current session. A connected demo planner can commit a booking immediately when you send a message. The UI presents confirmation buttons when the server returns a proposal.
 
@@ -16,7 +16,11 @@ The initial **Demo workspace** uses sample data, a limited in-browser assistant 
 
 The Vercel deployment uses Neon PostgreSQL and the demo planner. Documentation and health checks are public. Business calls and the Streamable HTTP MCP endpoint require a one-hour bearer token. An unauthenticated browser request to `/mcp` returns 401. See [hosted evaluation and token instructions](docs/HOSTED.md) for the exact commands. For immediate testing with a locally generated token, use the Docker workflow below.
 
+Run `uv run --frozen python -m scripts.probe` to check the deployed UI assets, documentation, readiness, authentication requirements and partner simulation without credentials. The [public browser checks](docs/HOSTED.md#public-checks) also exercise the assistant on desktop and mobile.
+
 ## Start locally
+
+The default directory contains four synthetic users. See the [operator account guide](docs/SECURITY.md#operator-managed-accounts) to configure a separate workspace, issue shorter tokens or invalidate a user’s tokens.
 
 Use Docker Compose v2.20.2 or newer and Python 3.10+ for the demo. If you already have a database, follow the [upgrade steps](#upgrade-an-existing-installation) to reuse your volumes and credentials.
 
@@ -115,7 +119,7 @@ The [REST and MCP examples](docs/INTERFACES.md) show how to book over REST and c
 
 Keep your original `.env` and Compose project name. If you used the old default, set `COMPOSE_PROJECT_NAME=domesly` in `.env` before running Compose. Back up PostgreSQL and preserve the database, credential and audit volumes together.
 
-Version 1.7.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
+Version 1.8.0 requires schema `0007`. Let active messages finish, then upgrade all three services together during a quiet window. Index builds can block writes.
 
 ```sh
 docker compose stop agent api mcp
@@ -143,7 +147,7 @@ scripts/check.sh
 
 ## Scope
 
-The local and hosted services each use four synthetic accounts. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Meetings last between five minutes and eight hours. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery or public sign-up. Live mode sends scheduling context to the configured provider. Use synthetic data.
+By default, the local and hosted services each use four synthetic accounts. Optional attendees reserve calendar time too. Only organizers can edit an upcoming appointment. Members can view their appointments. Meetings last between five minutes and eight hours. Cancellation is terminal. The service has no external calendar sync, recurring events, mail delivery or public sign-up. Live mode sends scheduling context to the configured provider. Use synthetic data.
 
 ## Documentation
 

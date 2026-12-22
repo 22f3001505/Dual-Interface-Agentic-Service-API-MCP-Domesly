@@ -272,10 +272,15 @@ async def test_history_authorizes_without_hydrating_member_details(
     history.assert_awaited_once()
 
 
-async def test_workspace_is_a_bounded_reader_query_for_the_authenticated_user() -> None:
+async def test_workspace_is_a_bounded_reader_query_for_the_authenticated_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     request = audit("get_workspace")
     actor = s.User(id=request.actor_id, name="Zoe", timezone="America/New_York")
     colleague = s.User(id=uuid4(), name="Lee", timezone="Asia/Seoul")
+    monkeypatch.setattr(
+        repository, "USERS", {person.name: person.id for person in (actor, colleague)}
+    )
     conn = AsyncMock()
     rows = MagicMock()
     conn.execute.return_value = rows
@@ -284,9 +289,11 @@ async def test_workspace_is_a_bounded_reader_query_for_the_authenticated_user() 
     assert result == s.Workspace(me=actor, users=[actor, colleague])
     conn.execute.assert_awaited_once()
     dialect = create_mock_engine("postgresql+psycopg://", MagicMock()).dialect
-    stmt = conn.execute.await_args.args[0].compile(dialect=dialect)
+    stmt = conn.execute.await_args.args[0].compile(
+        dialect=dialect, compile_kwargs={"render_postcompile": True}
+    )
     validate_read(str(stmt), stmt.params)
-    assert {actor.id, s.DIRECTORY_LIMIT} <= set(stmt.params.values())
+    assert {actor.id, colleague.id, s.DIRECTORY_LIMIT} == set(stmt.params.values())
 
     rows.mappings.return_value = [colleague.model_dump()]
     with pytest.raises(repository.StoredDataError):
@@ -314,9 +321,11 @@ async def test_unreadable_stored_times_are_audited_after_the_read_ends(
         id=appointment, timezone=zone, start_at=start, end_at=start + timedelta(minutes=30)
     )
     rows = MagicMock()
-    rows.mappings.return_value.all.return_value = [stored]
+    rows.mappings.return_value.all.return_value = [
+        {**stored, "user_id": actor, "role": "organizer", "name": "Alice"}
+    ]
     reader, writer = AsyncMock(), AsyncMock()
-    reader.execute.side_effect = [rows, []]
+    reader.execute.return_value = rows
     active = False
 
     @asynccontextmanager
@@ -521,3 +530,22 @@ def test_database_deadlock_is_not_proof_of_an_occupied_slot():
     failure = scheduling._db_error(exc)
     assert failure.status == 503 and failure.code == "unavailable"
     assert "same key" in str(failure)
+
+
+async def test_single_snapshot_includes_the_whole_roster_only_for_members() -> None:
+    owner, guest = uuid4(), uuid4()
+    stored = meeting_at(owner, datetime(2031, 1, 1, tzinfo=UTC)).model_dump(exclude={"members"})
+    rows = MagicMock()
+    rows.mappings.return_value.all.return_value = [
+        {**stored, "user_id": guest, "role": "optional", "name": "Alice"},
+        {**stored, "user_id": owner, "role": "organizer", "name": "Sam"},
+    ]
+    conn = AsyncMock()
+    conn.execute.return_value = rows
+    result = await repository.get_appointment(conn, stored["id"], guest)
+    conn.execute.assert_awaited_once()
+    assert result and [m.id for m in result.members] == [owner, guest]
+    dialect = create_mock_engine("postgresql+psycopg://", MagicMock()).dialect
+    stmt = conn.execute.await_args.args[0].compile(dialect=dialect)
+    validate_read(str(stmt), stmt.params)
+    assert await repository.get_appointment(conn, stored["id"], uuid4()) is None

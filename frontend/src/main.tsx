@@ -42,7 +42,7 @@ import {
   zone,
   type View,
 } from './dates'
-import { demo } from './sandbox'
+import { demo, storageKey } from './sandbox'
 import type { Meeting, MeetingTarget, Service, Step } from './types'
 import './style.css'
 
@@ -181,7 +181,7 @@ function Shell({
   useEffect(() => {
     if (service.mode !== 'demo') return
     const onStorage = (event: StorageEvent) => {
-      if (event.key === 'domesly.demo.v1' || event.key === null) setCounter((v) => v + 1)
+      if (event.key === storageKey || event.key === null) setCounter((v) => v + 1)
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -389,6 +389,11 @@ function Shell({
           </div>
         </aside>
         <main inert={!!drawer}>
+          {service.storageWarning && (
+            <div className="connection-error" role="status">
+              {service.storageWarning}
+            </div>
+          )}
           {error && (
             <div role="alert" className="connection-error">
               {error}
@@ -437,7 +442,15 @@ function Shell({
           open={assistant && !left}
           modalOpen={!!target || profile}
           close={() => setAssistant(false)}
-          onAnswer={refresh}
+          onAnswer={(startAt) => {
+            if (startAt && page === 'Calendar') {
+              const start = new Date(startAt)
+              move(start)
+              setReveal(start)
+              setFilters((prev) => ({ ...prev, mine: true }))
+            }
+            refresh()
+          }}
           showMeeting={(item) => {
             const start = new Date(item.start_at)
             select(start)
@@ -469,7 +482,7 @@ function Shell({
           useService={changeService}
           reset={() => {
             try {
-              localStorage.removeItem('domesly.demo.v1')
+              localStorage.removeItem(storageKey)
             } catch {
               /* memory only */
             }

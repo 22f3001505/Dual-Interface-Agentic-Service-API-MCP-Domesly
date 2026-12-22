@@ -4,6 +4,9 @@ x-image: &image
   image: ${COMPOSE_PROJECT_NAME:-dual-interface-agentic-service-api-mcp-domesly}-app:local
   pull_policy: never
 
+x-directory: &directory
+  DOMESLY_ACCOUNTS: ${DOMESLY_ACCOUNTS:-}
+
 x-app: &app
   <<: *image
   init: true
@@ -31,6 +34,7 @@ services:
     network_mode: none
     entrypoint: [python, -m, scripts.bootstrap]
     command: [init]
+    environment: *directory
     volumes:
       - private:/run/domesly/private
       - public:/run/domesly/public
@@ -64,7 +68,8 @@ services:
   migrate:
     <<: *image
     networks: [storage]
-    command: [alembic, upgrade, head]
+    command: [python, -m, scripts.accounts]
+    environment: *directory
     depends_on:
       postgres: {condition: service_healthy}
     volumes:
@@ -83,6 +88,7 @@ services:
     command: [uvicorn, app.api:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "100"]
     ports: ["127.0.0.1:${API_PORT:-8000}:8080"]
     environment:
+      <<: *directory
       DOMESLY_AUDIT_PATH: /var/lib/domesly/audit/pending.db
 
   mcp:
@@ -95,6 +101,7 @@ services:
     command: [uvicorn, app.mcp_server:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "100"]
     ports: ["127.0.0.1:${MCP_PORT:-8001}:8080"]
     environment:
+      <<: *directory
       MCP_PORT: ${MCP_PORT:-8001}
       DOMESLY_AUDIT_PATH: /var/lib/domesly/audit/pending.db
 
@@ -106,6 +113,7 @@ services:
     command: [uvicorn, app.agent.main:app, --host, 0.0.0.0, --port, "8080", --no-access-log, --limit-concurrency, "50", --timeout-graceful-shutdown, "90"]
     ports: ["127.0.0.1:${AGENT_PORT:-8002}:8080"]
     environment:
+      <<: *directory
       MCP_URL: http://mcp:8080/mcp
       LLM_PROVIDER: ${LLM_PROVIDER:-demo}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}

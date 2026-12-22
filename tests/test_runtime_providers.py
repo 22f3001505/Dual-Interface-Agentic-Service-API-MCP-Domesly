@@ -24,6 +24,7 @@ from app.agent.prompts import MAX_CONTEXT_CHARS, _functions, _messages
 from app.agent.providers import LiveProvider
 from app.agent.replies import ERRORS
 from app.agent.turn import QUESTIONS, Action
+from app.schemas import MUTATIONS
 
 
 @pytest.mark.parametrize(
@@ -212,23 +213,27 @@ def test_provider_context_budget_keeps_recent_observations():
     assert messages[-1]["tool_call_id"] == messages[-2]["tool_calls"][0]["id"]
 
 
-async def test_planner_catalog_grows_only_after_a_unique_meeting_is_found():
+@pytest.mark.parametrize(
+    "message,read_only",
+    [("Look up the one meeting I have.", True), ("Manage my meeting.", False)],
+)
+async def test_planner_catalog_grows_only_after_a_unique_meeting_is_found(message, read_only):
     client = Stub(ok({"appointments": [MEETING]}), ok(MEETING))
     planner = Script(
         Action("list_appointments"),
         Action("get_appointment", {"appointment_id": MEETING["id"]}),
         Action("answer"),
     )
-    reply = await client.agent(planner).execute(turn("Look up the one meeting I have."))
+    reply = await client.agent(planner).execute(turn(message))
     assert MEETING["id"] in reply
     first, second, _ = planner.choose.await_args_list
-    assert set(first.args[1]) == {
-        "book_appointment",
-        "list_appointments",
-        "find_users",
-        "check_availability",
-    }
-    assert {"get_appointment", "cancel_appointment"} <= set(second.args[1])
+    initial = {"list_appointments", "find_users", "check_availability"}
+    assert set(first.args[1]) == (initial if read_only else initial | {"book_appointment"})
+    assert "get_appointment" in second.args[1]
+    if read_only:
+        assert MUTATIONS.isdisjoint(second.args[1])
+    else:
+        assert "cancel_appointment" in second.args[1]
     assert not {"get_operation_status", "get_workspace"}.intersection(second.args[1])
 
 

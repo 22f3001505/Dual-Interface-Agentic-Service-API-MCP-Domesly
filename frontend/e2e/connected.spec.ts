@@ -46,6 +46,8 @@ if (process.env.DOMESLY_BROWSER_INTEGRATION === '1') {
     await ask('Cancel it.')
     const confirm = assistant.getByRole('button', { name: 'Confirm', exact: true })
     await expect(confirm).toBeVisible()
+    await expect(assistant.locator('.answer p').last()).toContainText('Confirm or decline within 5 minutes.')
+    await expect(assistant).not.toContainText('proposal_id')
     await expect(block).toBeVisible()
     await confirm.click()
     await expect(block).toHaveCount(0)

@@ -17,9 +17,58 @@ from runtime_support import (
 )
 
 from app.agent import runtime
+from app.agent.demo import DemoProvider
 from app.agent.providers import LiveProvider
 from app.agent.replies import ERRORS
 from app.agent.turn import QUESTIONS, Action
+from app.schemas import MUTATIONS
+
+
+@pytest.mark.parametrize("provider", [DemoProvider, LiveProvider])
+@pytest.mark.parametrize(
+    "message,start,end",
+    [
+        ("Show my schedule today", "2030-05-06", "2030-05-07"),
+        ("Show today’s schedule", "2030-05-06", "2030-05-07"),
+        ("Show my meetings for next week", "2030-05-13", "2030-05-20"),
+        ("What’s on my calendar today?", "2030-05-06", "2030-05-07"),
+        ("What's my agenda tomorrow?", "2030-05-07", "2030-05-08"),
+        ("Please show me my schedule this week", "2030-05-06", "2030-05-13"),
+        ("What meetings do I have next week?", "2030-05-13", "2030-05-20"),
+    ],
+)
+async def test_calendar_phrases_use_the_requested_period_without_inference(
+    monkeypatch, provider, message, start, end
+):
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    client = Stub(ok({"appointments": []}))
+    request = turn(message, REFERENCE)
+    assert await client.agent(provider()).execute(request) == "No matching meetings."
+    assert client.calls == [
+        Action(
+            "list_appointments",
+            {
+                "status": "scheduled",
+                "limit": 10,
+                "start_at": start + "T00:00:00+05:30",
+                "end_at": end + "T00:00:00+05:30",
+            },
+        )
+    ]
+    assert not request.state
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["What happens if I cancel it?", "Show all plans for next Tuesday", "Who can move it?"],
+)
+async def test_unrecognized_read_request_cannot_become_an_edit(message):
+    planner = Script(Action("cancel_appointment", {"appointment_id": MEETING["id"]}))
+    client = Stub()
+    request = turn(message, REFERENCE)
+    assert await client.agent(planner).execute(request) == ERRORS["invalid"]
+    assert MUTATIONS.isdisjoint(planner.choose.await_args.args[1])
+    assert not client.calls and "pending_action" not in request.state
 
 
 async def test_recognized_calendar_read_uses_local_dates_across_a_23_hour_day():

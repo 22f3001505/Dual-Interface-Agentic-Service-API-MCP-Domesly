@@ -12,10 +12,11 @@ import {
   startOfWeek,
   eachDayOfInterval,
 } from 'date-fns'
-import type { Meeting, User } from './types'
+import type { Meeting, Slot, User } from './types'
 
 export type View = 'Day' | 'Work week' | 'Week' | 'Month'
 export const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+export const durationMinutes = (slot: Slot) => (Date.parse(slot.end_at) - Date.parse(slot.start_at)) / 60_000
 export const at = (day: Date, hours: number, minutes = 0) => set(startOfDay(day), { hours, minutes })
 export const dateKey = (date: Date) => format(date, 'yyyy-MM-dd')
 export const monday = (date: Date) => startOfWeek(date, { weekStartsOn: 1 })

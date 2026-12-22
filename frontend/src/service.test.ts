@@ -88,6 +88,29 @@ describe('browser demo', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  test('accepts natural rescheduling dates without discarding qualifiers', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    await svc.send(id, 'Show Planning')
+    for (const request of [
+      'Move it to tomorrow at 5 PM UTC',
+      'Move it to tomorrow at 5 PM or 6 PM',
+      'Move it to today tomorrow at 5 PM',
+      'Move it to 5 PM if possible',
+    ]) {
+      expect((await svc.send(id, request)).proposal_id).toBeFalsy()
+    }
+    for (const request of [
+      'Move it to tomorrow at 5 PM',
+      'Please reschedule it for 5 PM tomorrow.',
+      'Could you move it to tomorrow 5 PM?',
+    ]) {
+      const preview = await svc.send(id, request)
+      expect(preview.proposal_id).toBeTruthy()
+      expect(preview.reply).toContain('Jan 2 • 5:00 PM')
+    }
+  })
+
   test('binds guest edits to the named meeting, independent of focus', async () => {
     const svc = demo([fixture], users)
     const other = await svc.book({
@@ -145,6 +168,62 @@ describe('browser demo', () => {
     )
     const svc = demo([], users)
     expect(await svc.list(from, to)).toEqual([fixture])
+  })
+
+  test('a failed or ambiguous selection cannot leave the previous meeting open for changes', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    await svc.send(id, 'Show Planning')
+    await svc.send(id, 'Show Missing')
+    expect((await svc.send(id, 'Cancel it')).proposal_id).toBeFalsy()
+    await svc.send(id, 'Show Planning')
+    await svc.book({ ...input, start_at: '2030-01-05T15:00:00Z', end_at: '2030-01-05T16:00:00Z' })
+    await svc.send(id, 'Show Planning')
+    expect((await svc.send(id, 'Move it to 3 PM')).proposal_id).toBeFalsy()
+  })
+
+  test('does not overwrite a damaged calendar with the sample week', async () => {
+    const broken = '{"unfinished":'
+    localStorage.setItem('domesly.demo.v1', broken)
+    const svc = demo([fixture], users)
+    expect(await svc.list(from, to)).toEqual([fixture])
+    await svc.cancel(fixture)
+    expect(localStorage.getItem('domesly.demo.v1')).toBe(broken)
+    expect(svc.storageWarning).toMatch(/damaged/)
+  })
+
+  test('warns about a failed write and keeps edits available in memory', async () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem() {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      },
+    })
+    const svc = demo([], users)
+    const id = await svc.start()
+    const preview = await svc.send(id, 'Book with Priya tomorrow at 10 AM')
+    const answer = await svc.send(id, 'yes', preview.proposal_id!)
+    expect(svc.storageWarning).toMatch(/reload/)
+    expect(answer.reply).toContain('this tab')
+    const [item] = await svc.list(from, to)
+    expect(item.title).toBe('Meeting with Priya')
+    expect((await svc.runs(id)).at(-1)?.event.summary).toContain('this tab')
+  })
+
+  test('a direct guest question never reports the focused meeting instead of its named target', async () => {
+    const svc = demo([fixture], users)
+    const id = await svc.start()
+    await svc.book({
+      ...input,
+      title: 'Other',
+      member_ids: ['Priya'],
+      start_at: '2030-01-05T15:00:00Z',
+      end_at: '2030-01-05T16:00:00Z',
+    })
+    await svc.send(id, 'Show Planning')
+    const answer = await svc.send(id, 'Who is attending Other?')
+    expect(answer.reply).toContain('Priya')
+    expect(answer.reply).not.toContain('Rahul')
   })
 
   test('declines unknown guests, expired previews and stale edits', async () => {

@@ -4,6 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.venv/bin:$PATH"
 WORK=''
+# Never load an operator's directory into the disposable test stack.
+export DOMESLY_ACCOUNTS=''
 export CONTEXT_MESSAGES=20 CONVERSATION_TTL_DAYS=30
 if [ "${1:-}" = "--benchmark-live" ]; then
     : "${LLM_BASE_URL:?Export a trusted endpoint for live synthetic data}"

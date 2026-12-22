@@ -109,3 +109,13 @@ Retention uses bounded operator-selected batches. Expiring only the result prese
 The scheduler transaction and the conversation transaction can finish independently. The runtime writes a verified result into private, actor-scoped conversation storage while appending the public summary. A worker that sees a valid receipt can reconstruct the reply and clear the checkpoint without retaining a bearer token. If storage fails before this receipt exists, an authenticated MCP lookup is still necessary. An unverifiable result cannot justify reporting success.
 
 The cost is a temporary second copy of the appointment and additional database work on each verified change. The receipt can include the title and roster, so it must share conversation privacy controls and stay out of the activity log.
+
+## 24 · Separate operator identities from public samples
+
+Each installation has one active directory. Explicit configuration requires distinct UUIDv4 identities so a sample user cannot acquire a managed account’s history. Removed accounts lose access after rollout. Keeping the database rows preserves the identity referenced by old meetings and audits. A generation change invalidates all outstanding tokens for that account once every replica has adopted the new directory. Operators must prevent access to stale deployments. This design suits a small controlled workspace. It does not provide self-service registration or instant distributed revocation.
+
+## 25 · Verify the public demo independently
+
+The public workflow uses anonymous requests and temporary browser profiles. It can test assets, expected authentication failures, the sample assistant and the simulated integration without storing a signing key. Authenticated MCP and agent changes remain a separate operator test with traceable synthetic appointments.
+
+The HTML shell is small and served fresh. Two releases can have identical sizes and deployment timestamps even when their bundle URLs change. The server ignores previous validators for the shell and retains immutable caching for the content-hashed assets.

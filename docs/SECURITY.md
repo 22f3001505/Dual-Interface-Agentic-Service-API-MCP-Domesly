@@ -1,6 +1,6 @@
 # Security and threat model
 
-The local deployment runs on a trusted developer machine with a closed synthetic directory. The sensitive assets are user credentials, appointment contents, participant availability, private conversations, action histories and database integrity. Treat callers, model output and stored text as untrusted. The local Docker administrator and migration job are trusted.
+The local deployment runs on a trusted developer machine with a closed directory. The default directory contains four synthetic users. The sensitive assets are user credentials, appointment contents, participant availability, private conversations, action histories and database integrity. Treat callers, model output and stored text as untrusted. The local Docker administrator and migration job are trusted.
 
 For the public Vercel deployment, see [hosted credentials and deployment boundaries](HOSTED.md#deployment-boundaries). The resource and volume limits below describe Compose unless stated otherwise.
 
@@ -8,7 +8,7 @@ For the public Vercel deployment, see [hosted credentials and deployment boundar
 
 | Threat | Enforcement | Remaining exposure |
 |---|---|---|
-| Caller impersonation | [JWT verification](../app/auth.py) pins EdDSA and verifies expiry, issue time, issuer, audience and registered subject. Client-supplied actor fields are rejected. | A leaked bearer works until expiry. All four users are local demo identities. |
+| Caller impersonation | [JWT verification](../app/auth.py) pins EdDSA and verifies expiry, issue time, maximum one-hour lifetime, issuer, audience, registered subject and account generation. Client-supplied actor fields are rejected. | A leaked bearer works until expiry or until every serving replica has loaded the new generation or removed the subject. |
 | Reading another calendar or conversation | PostgreSQL row-level security and service checks restrict appointment visibility, organizer writes, operation keys, history and conversations. | Registered users can look up names and check joint availability. An invitee can read a meeting and receives a forbidden response when attempting to edit it. |
 | SQL injection | [Core statements](../app/repository.py) bind values. Search escapes wildcards. Tools accept domain fields. [Reader guard](../app/query_guard.py) parses compiled templates and rejects unexpected shapes. | Trusted application code sets the authenticated actor in each transaction. Direct possession of a service database credential permits changing that transaction setting. |
 | Unsafe queries and credential misuse | A restricted role, explicit read-only transactions, table grants, no public schema creation and no SQL tool. The agent lacks scheduler credentials. | A compromised scheduler process has both scheduler roles. Migrations use the admin account on a private network. |
@@ -18,6 +18,29 @@ For the public Vercel deployment, see [hosted credentials and deployment boundar
 | Resource exhaustion | 64 KiB request cap, 10 s body timeout, duplicate field checks, 4,000-character messages, 1 MiB identity-encoded model responses, bounded result pages and pools, step limits and shared per-actor rate counters with a local fallback. | An outer gateway should limit unauthenticated traffic and coordinate quotas across replicas. |
 | Sensitive logging | Access logs contain IDs, method, route template, checked-out connections, duration, status and error class. Scheduling and step logs contain selected fields and summaries. Uvicorn request logging is disabled. | Messages, titles, member IDs and verified snapshots remain in PostgreSQL. Operators with database access can see them. Avoid entering real secrets. |
 | Untrusted origins | MCP checks Host and Origin. All published ports bind to IPv4 loopback. PostgreSQL has no published port. | The Compose network uses cleartext HTTP. Treat it as trusted, isolate it and terminate TLS before any remote access. |
+
+## Operator-managed accounts
+
+Compose supports one workspace of 1–25 users per deployment. An unset or empty `DOMESLY_ACCOUNTS` selects the synthetic directory. An explicit JSON array replaces it. Invalid entries, duplicates and an empty array prevent startup. The API, MCP and agent services share the same directory. Only the bootstrap job signs tokens. There is no public signup, password login or automatic token renewal.
+
+Create one UUIDv4 per account with `python -m uuid -u uuid4`. Save the directory in the private Compose `.env` file, replacing both example IDs. Use unique, case-insensitive handles beginning with an ASCII letter and containing up to 51 ASCII letters, apostrophes or hyphens. Supply an IANA timezone and a positive integer generation. Keep handles free of sensitive data because Compose environment values are visible to Docker administrators.
+
+```dotenv
+DOMESLY_ACCOUNTS='[{"id":"c401d76c-bf86-4da8-9623-f60144ca0e21","name":"Jules","timezone":"UTC","generation":1},{"id":"6ee2179e-e014-46d6-9da3-0de6cf0b5cf7","name":"Noah","timezone":"Europe/Berlin","generation":1}]'
+```
+
+```sh
+docker compose up -d --build --wait
+TOKEN="$(docker compose run --rm -T --no-deps bootstrap token Jules --ttl 900)"
+curl --fail -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/v1/workspace
+unset TOKEN
+```
+
+The [migration job](../scripts/accounts.py) registers IDs transactionally. It accepts timezone changes and rejects reassignment of an existing ID to a different handle. Keep each ID bound to the same person for its entire lifetime. A token lasts 1–3,600 seconds and defaults to 3,600. Use a private channel to distribute it.
+
+To revoke tokens, increment that user's generation and run `docker compose up -d --wait` again. To disable an account, remove it from the array and redeploy. If disabling the last account, stop the deployment. Clearing the setting would re-enable demo access. Retire old replicas and deployment URLs, then verify a previous token receives HTTP 401 and a fresh token works. Generations are configuration values. Rolling them back or re-adding a user with an old generation can restore an unexpired token. Protect the directory against stale configuration.
+
+Removal blocks authentication, directory lookup, new invitations and availability requests for that ID. Existing meetings and records remain, including historical names. Arrange any cancellation or handover before disabling an organizer. Review retained conversations separately because automatic expiry cleanup iterates the active directory. The disposable test stack always uses synthetic users.
 
 ## Database access
 

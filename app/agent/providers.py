@@ -13,6 +13,7 @@ import httpx
 from mcp.types import Tool
 
 from app.agent.intent import (
+    calendar_request,
     cancel_id,
     cancel_request,
     direct_booking,
@@ -22,12 +23,17 @@ from app.agent.intent import (
 from app.agent.prompts import _functions, _messages, checked_guests
 from app.agent.turn import Action, Data, InvalidDecision, Turn
 from app.agent.windows import explicit_window
+from app.json_fields import unique_fields
 
 MAX_PROVIDER_BYTES = 1_048_576
 # Two attempts fit inside the overall 60-second turn deadline. A local
 # model can spend over 15 seconds reading the prompt before decoding.
 MODEL_TIMEOUT = 25
 CATALOG_TTL_SECONDS = 60
+
+
+def _invalid_number(_: str) -> None:
+    raise InvalidDecision
 
 
 async def _provider_json(
@@ -47,7 +53,7 @@ async def _provider_json(
                 raise InvalidDecision
             body.extend(chunk)
     try:
-        data = json.loads(body)
+        data = json.loads(body, object_pairs_hook=unique_fields, parse_constant=_invalid_number)
     except (ValueError, RecursionError) as exc:
         raise InvalidDecision from exc
     if not isinstance(data, dict):
@@ -112,6 +118,8 @@ class LiveProvider:
                 )
             if (lookup := inspection_request(turn)) and lookup.name in tools:
                 return lookup
+            if (listing := calendar_request(turn)) and listing.name in tools:
+                return listing
         guests = tuple(sorted(turn.resolved_users().keys() - {str(turn.actor_id)}))
         checked = checked_guests(turn, guests) if "book_appointment" in tools else None
         window = explicit_window(turn.message, turn.now) if checked is None else None
@@ -155,16 +163,29 @@ class LiveProvider:
                 client, f"{self.base}/chat/completions", self.key, payload
             )
         try:
-            choice = response["choices"][0]
+            choices = response["choices"]
+            if not isinstance(choices, list) or len(choices) != 1:
+                raise InvalidDecision
+            choice = choices[0]
+            message = choice["message"]
+            if not isinstance(message, dict) or message.get("function_call") is not None:
+                raise InvalidDecision
+            calls = message.get("tool_calls")
             if choice["finish_reason"] == "stop" and turn.observations:
                 # Some compatible models finish with text after a tool result.
                 # Render the verified result locally and discard the model's text.
+                if calls not in (None, []):
+                    raise InvalidDecision
                 return Action("answer")
-            if choice["finish_reason"] != "tool_calls":
+            if choice["finish_reason"] != "tool_calls" or not isinstance(calls, list):
                 raise InvalidDecision
-            (call,) = choice["message"]["tool_calls"]
+            (call,) = calls
+            if not isinstance(call, dict) or call.get("type", "function") != "function":
+                raise InvalidDecision
             fn = call["function"]
-            args = json.loads(fn["arguments"])
+            args = json.loads(
+                fn["arguments"], object_pairs_hook=unique_fields, parse_constant=_invalid_number
+            )
             if not isinstance(fn["name"], str) or not isinstance(args, dict):
                 raise InvalidDecision
             if booking and fn["name"] != "clarify":

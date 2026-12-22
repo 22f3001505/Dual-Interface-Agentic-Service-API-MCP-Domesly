@@ -2,6 +2,10 @@
 
 ## Process boundaries
 
+The deployed calendar has two data paths. In the sample workspace, [the browser assistant](../frontend/src/demoAssistant.ts) operates on local records and shows a warning if browser storage fails. In a connected session, the same controls send messages to the authenticated agent. The server checks the operator directory and per-account token generation at each interface. Only the migration process provisions directory records.
+
+Single appointment reads join the record and its roster in a bounded statement under row-level security and verify the requesting member. Paginated reads fetch a page and batch its rosters. Mutations lock the parent before inspecting members.
+
 One locked Python application image serves three processes. The REST and MCP adapters each call [`scheduling.execute`](../app/scheduling.py) inside their own process. The conversational service has its own [memory repository](../app/agent/memory.py). Its only path to appointment data is the MCP client.
 
 ```mermaid
